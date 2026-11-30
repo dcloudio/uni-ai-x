@@ -454,7 +454,7 @@
 				// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 				if (block.kind == 'mermaid') {
 					blockKey = 'mermaid-' + mermaidBlockIndex.toString()
-					// #ifndef APP-ANDROID
+					// #ifndef APP-ANDROID || APP-HARMONY
 					blockKey += block.isComplete ? '-c' : ''
 					// #endif
 					mermaidBlockIndex += 1
@@ -672,6 +672,9 @@
 	let bottomFollowFrame = 0
 	let bottomFollowLastTime = 0
 	// #endif
+	// #ifdef APP-HARMONY
+	let bottomFollowIdleTimer = 0
+	// #endif
 	function cancelBottomScroll() {
 		bottomScrollVersion += 1
 		bottomFollowEnabled = false
@@ -686,6 +689,10 @@
 		if (bottomFollowFrame != 0) cancelAnimationFrame(bottomFollowFrame)
 		bottomFollowFrame = 0
 		bottomFollowLastTime = 0
+		// #endif
+		// #ifdef APP-HARMONY
+		if (bottomFollowIdleTimer != 0) clearTimeout(bottomFollowIdleTimer)
+		bottomFollowIdleTimer = 0
 		// #endif
 	}
 
@@ -732,6 +739,20 @@
 				followChatId = ''
 				return
 			}
+			// #ifdef APP-HARMONY
+			// When already at the buffered target, avoid measuring the native
+			// list on every frame while waiting for the next streamed block.
+			if (remaining <= 1) {
+				bottomFollowLastTime = 0
+				bottomFollowIdleTimer = setTimeout(() => {
+					bottomFollowIdleTimer = 0
+					if (bottomFollowEnabled && !viewDisposed && followChatId == chatActiveId.value) {
+						bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
+					}
+				}, 80)
+				return
+			}
+			// #endif
 		}
 		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
 	}
@@ -998,17 +1019,17 @@
 		const msg = lastMsg.value
 		return {
 			id: msg?._id ?? '',
-			// #ifndef APP-ANDROID
+			// #ifndef APP-ANDROID || APP-HARMONY
 			body: msg?.body ?? '',
 			// #endif
-			// #ifdef APP-ANDROID
+			// #ifdef APP-ANDROID || APP-HARMONY
 			presentation: msg != null ? uniAiMdStreamGetRevision(msg._id) : 0,
 			// #endif
 			html: msg?.markdownHtml ?? '',
 			think: msg?.thinkContent ?? '',
 			error: msg?.error_msg ?? '',
 			rendered: msg?.rendered ?? false,
-			// #ifndef APP-ANDROID
+			// #ifndef APP-ANDROID || APP-HARMONY
 			uniAiMdRevision: msg?.uniAiMdRevision ?? 0,
 			rebuildVersion: rebuildVersion.value,
 			// #endif
@@ -1016,7 +1037,7 @@
 			layout: msg != null ? readMessageLayoutRevision(msg._id) : 0
 		}
 	}, async () => {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-HARMONY
 		if (scrollUpdateQueued) return
 		scrollUpdateQueued = true
 		const chatId = chatActiveId.value
