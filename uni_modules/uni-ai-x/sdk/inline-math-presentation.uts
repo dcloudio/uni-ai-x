@@ -9,6 +9,9 @@ export function prepareNativeInlineMathBlocks(messageId: string, blocks: Markdow
 	for (let index = 0; index < blocks.length; index++) {
 		const block = blocks[index]
 		if (block.kind != 'html' && block.kind != 'table') continue
+		// Most prose and previously prepared blocks have no inline SVG data.
+		// Skip allocating and scanning a list of every image tag for those blocks.
+		if (block.html.indexOf('data:image/svg+xml;base64,') < 0) continue
 		const tags = block.html.match(/<img\b[^>]*>/g) ?? [] as string[]
 		for (const tag of tags) {
 			if (!/class="[^"]*\bmath\b[^"]*"/.test(tag)) continue

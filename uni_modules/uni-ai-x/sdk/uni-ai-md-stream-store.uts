@@ -268,8 +268,9 @@ function refreshEntry(entry: UniAiMdStreamEntry, isDone: boolean = false): void 
 function prepareStreamSvgFiles(blocks: MarkdownTextRenderBlock[], done: () => void) {
 	let pending = 0
 	let finished = false
+	let scanning = true
 	const complete = () => {
-		if (finished || pending > 0) return
+		if (finished || scanning || pending > 0) return
 		finished = true
 		done()
 	}
@@ -283,10 +284,18 @@ function prepareStreamSvgFiles(blocks: MarkdownTextRenderBlock[], done: () => vo
 		})
 	}
 	for (const block of blocks) {
-		prepare(block.svgSource, (source: string) => { block.svgSource = source })
-		prepare(block.mermaidImageSource ?? '', (source: string) => { block.mermaidImageSource = source })
-		if (block.math != null) prepare(block.math!.src, (source: string) => { block.math!.src = source })
+		if (block.svgSource.startsWith('data:image/svg+xml;base64,')) {
+			prepare(block.svgSource, (source: string) => { block.svgSource = source })
+		}
+		const mermaidSource = block.mermaidImageSource ?? ''
+		if (mermaidSource.startsWith('data:image/svg+xml;base64,')) {
+			prepare(mermaidSource, (source: string) => { block.mermaidImageSource = source })
+		}
+		if (block.math != null && block.math!.src.startsWith('data:image/svg+xml;base64,')) {
+			prepare(block.math!.src, (source: string) => { block.math!.src = source })
+		}
 	}
+	scanning = false
 	complete()
 }
 // #endif
@@ -402,7 +411,9 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		}
 		const blocks = entry.textBlocks.slice(0, message['length'] as number)
 		const deltas = message['changes'] as UTSJSONObject[]
+		// #ifdef APP-ANDROID
 		const changed: MarkdownTextRenderBlock[] = []
+		// #endif
 		for (let i = 0; i < deltas.length; i++) {
 			const index = deltas[i]['index'] as number
 			const wireBlock = deltas[i]['block'] as UTSJSONObject
@@ -415,14 +426,14 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			}
 			block.codeHtml = previousHtml.slice(0, prefix) + (block.codeHtml ?? '')
 			blocks[index] = block
+			// #ifdef APP-ANDROID
 			changed.push(block)
+			// #endif
 		}
 		entry.preparationVersion += 1
 		entry.settled = message['settled'] == true && message['body'] == entry.body &&
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
 		// #ifdef APP-HARMONY
-		// Keep Harmony code preparation on its established page path while the
-		// remaining presentation work runs in the worker.
 		const responseVersion = entry.preparationVersion
 		const previousBlocks = entry.textBlocks
 		// Keep the raw delta base current even if code or SVG preparation is async.
@@ -432,10 +443,17 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			prepareStreamSvgFiles(prepared, () => {
 				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
 				entry.textBlocks = prepared
+				let publishQueued = false
 				const publishHarmony = () => {
 					if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-					entry.textBlocks = prepared.slice()
-					notifyEntry(entry)
+					if (publishQueued) return
+					publishQueued = true
+					Promise.resolve().then(() => {
+						publishQueued = false
+						if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+						entry.textBlocks = prepared.slice()
+						notifyEntry(entry)
+					})
 				}
 				prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, publishHarmony)
 				prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)

@@ -71,9 +71,23 @@ const codePreparationRevisions = new Map<string, number>()
 
 export function prepareCodeBlocks(messageId: string, blocks: MarkdownTextRenderBlock[],
 	ready: (blocks: MarkdownTextRenderBlock[]) => void, previous: MarkdownTextRenderBlock[] = []) {
-	const codeBlocks = blocks.filter((block: MarkdownTextRenderBlock): boolean => block.kind == 'code')
 	const htmlSnapshots = new Map<string, MarkdownTextRenderBlock>()
 	for (let i = 0; i < previous.length; i++) htmlSnapshots.set(previous[i].key, previous[i])
+	// #ifdef APP-HARMONY
+	const stableCodeKeys = new Set<string>()
+	for (let i = 0; i < blocks.length; i++) {
+		const block = blocks[i]
+		if (block.kind == 'code' && block.isComplete && htmlSnapshots.get(block.key) === block &&
+			block.codeLines != null && (block.codeHtml ?? '').length > 0 &&
+			(block.codeHighlightedText ?? '') == block.text.replace(/\r\n/g, '\n')) {
+			stableCodeKeys.add(block.key)
+		}
+	}
+	const codeBlocks = blocks.filter((block: MarkdownTextRenderBlock): boolean => block.kind == 'code' && !stableCodeKeys.has(block.key))
+	// #endif
+	// #ifndef APP-HARMONY
+	const codeBlocks = blocks.filter((block: MarkdownTextRenderBlock): boolean => block.kind == 'code')
+	// #endif
 	const requestRevisions = new Map<string, number>()
 	for (let i = 0; i < codeBlocks.length; i++) {
 		const block = codeBlocks[i]
@@ -86,6 +100,9 @@ export function prepareCodeBlocks(messageId: string, blocks: MarkdownTextRenderB
 		// Snapshot identity must change for row caches; unchanged line objects stay shared.
 		ready(blocks.map((block: MarkdownTextRenderBlock): MarkdownTextRenderBlock => {
 			if (block.kind != 'code') return block
+			// #ifdef APP-HARMONY
+			if (stableCodeKeys.has(block.key)) return block
+			// #endif
 			prepareCodeHtml(block, htmlSnapshots.get(block.key) ?? null)
 			// UTS 会把对象展开推断为 UTSJSONObject；显式构建同类型浅快照，
 			// 保留数组及行对象的共享引用，不做 JSON 序列化或强制类型转换。
@@ -123,7 +140,13 @@ export function prepareCodeBlocks(messageId: string, blocks: MarkdownTextRenderB
 		}))
 	}
 	codeBlocks.forEach((block: MarkdownTextRenderBlock) => {
+		// #ifdef APP-HARMONY
+		const candidate = htmlSnapshots.get(block.key)
+		const old = candidate != null && candidate.language == block.language ? candidate : null
+		// #endif
+		// #ifndef APP-HARMONY
 		const old = previous.find((item: MarkdownTextRenderBlock): boolean => item.key == block.key && item.language == block.language)
+		// #endif
 		const oldLines = old?.codeLines ?? [] as CodePresentationLine[]
 		const oldHighlighted = old?.codeHighlightedText ?? ''
 		block.codeHighlightedText = block.text.startsWith(oldHighlighted) ? oldHighlighted : ''

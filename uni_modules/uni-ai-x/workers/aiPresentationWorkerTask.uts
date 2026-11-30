@@ -167,7 +167,9 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 			if (postprocess) {
 				block.html = linkMarkdownFootnotes(block.html, entry.body, entry.notes)
 				block.html = linkSearchCitations(block.html, entry.citationIds)
+				// #ifdef APP-ANDROID
 				const tags = block.html.match(/<img\b[^>]*>/g) ?? []
+				// #endif
 			}
 			if (block.kind == 'html') block.html = prepareUniAiMdHtml(block.html, block.isComplete, entry.theme)
 			if (block.kind == 'table') block.table = prepareTablePresentation(block.html, block.columnWidths, block.rowTextWidths, entry.theme)
