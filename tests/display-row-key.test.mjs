@@ -59,6 +59,15 @@ test('native Mermaid rendering retains source identity across recycled messages'
   assert.equal(key([b], b, true), 'b');
 });
 
+test('Harmony reuses a single native Mermaid slot without merging mixed parts', () => {
+  const harmonyKey = renderKey('APP-HARMONY');
+  const a = part('mermaid', 'a');
+  const b = part('mermaid', 'b');
+  assert.equal(harmonyKey({ value: [a] }, a, true), harmonyKey({ value: [b] }, b, true));
+  assert.notEqual(harmonyKey({ value: [a, b] }, a, true), harmonyKey({ value: [a, b] }, b, true));
+  assert.notEqual(harmonyKey({ value: [a] }, a, true), harmonyKey({ value: [part('code', 'c')] }, part('code', 'c'), true));
+});
+
 
 test('Android recycled slots retain identity but remain distinct within mixed rows', () => {
   const androidKey = renderKey('APP-ANDROID');

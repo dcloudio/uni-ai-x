@@ -160,6 +160,9 @@
 		// #ifdef APP-ANDROID
 		return 'slot:' + index.toString()
 		// #endif
+		// #ifdef APP-HARMONY
+		if (parts.value.length == 1 && part.block != null && part.block.kind == 'mermaid') return 'display:mermaid'
+		// #endif
 		// #ifndef APP-ANDROID
 		return parts.value.length == 1 && part.block != null && (part.block.kind == 'rich' || part.block.kind == 'html' || (part.block.kind == 'mermaid' && !isUniAiMdPlatform)) ? 'display:' + part.block.kind : part.key
 		// #endif
