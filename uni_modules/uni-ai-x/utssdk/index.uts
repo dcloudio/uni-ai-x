@@ -75,7 +75,7 @@ export * from './worker/index.uts'
 // #ifdef APP-ANDROID || APP-HARMONY
 export { requestSnapshotWork } from './runtime/snapshot-worker.uts'
 // #endif
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-HARMONY
 export { prepareAndroidPresentation, releaseAndroidPresentation } from './runtime/presentation.uts'
 // #endif
 

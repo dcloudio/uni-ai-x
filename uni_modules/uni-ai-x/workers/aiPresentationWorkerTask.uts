@@ -1,10 +1,12 @@
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-HARMONY
 import { UniAiMdHtmlStreamAdapter, UniAiMdHtmlRenderBlock } from '../utssdk/worker/uni-ai-md-html.uts'
 import { nativeRenderBlock } from '../utssdk/worker/native-presentation.uts'
 import type { AiWorkerOp } from '../utssdk/worker/interface.uts'
 import type { MarkdownTextRenderBlock, CodePresentationLine } from '../utssdk/worker/native-presentation.uts'
+// #ifdef APP-ANDROID
 import { prepareCodeBlocks, buildCodeHtmlPatch } from '../utssdk/worker/code-presentation.uts'
 import { releaseCodeHighlightSessions, closeCodeHighlightWorker } from '../utssdk/worker/code-highlight.uts'
+// #endif
 import { prepareTablePresentation } from '../utssdk/worker/table-presentation.uts'
 import { markdownFootnotes, linkMarkdownFootnotes, linkSearchCitations } from '../utssdk/worker/presentation-links.uts'
 import { prepareMathSourceLayout } from '../utssdk/worker/math-layout.uts'
@@ -12,7 +14,13 @@ import { prepareUniAiMdHtml } from '../utssdk/worker/markdown-html.uts'
 
 class PresentationEntry {
 	// Merge adjacent ordinary HTML so headings, paragraphs and lists share one RichText.
+	// Harmony must preserve its existing HTML block boundaries and tail semantics.
+	// #ifdef APP-ANDROID
 	adapter = new UniAiMdHtmlStreamAdapter(true)
+	// #endif
+	// #ifdef APP-HARMONY
+	adapter = new UniAiMdHtmlStreamAdapter()
+	// #endif
 	blocks: MarkdownTextRenderBlock[] = []
 	sources: string[] = []
 	sent: MarkdownTextRenderBlock[] = []
@@ -53,7 +61,12 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		if (action == 'close') {
 			this.entries.forEach((entry: PresentationEntry) => { if (entry.timer != 0) clearTimeout(entry.timer) })
 			this.entries.clear()
+			// #ifdef APP-ANDROID
 			closeCodeHighlightWorker().then(() => { this.postMessage({ action: 'closed' } as UTSJSONObject) })
+			// #endif
+			// #ifdef APP-HARMONY
+			this.postMessage({ action: 'closed' } as UTSJSONObject)
+			// #endif
 			return
 		}
 		const id = payload['id'] as string
@@ -61,7 +74,9 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 			const old = this.entries.get(id)
 			if (old != null && old.timer != 0) clearTimeout(old.timer)
 			this.entries.delete(id)
+			// #ifdef APP-ANDROID
 			releaseCodeHighlightSessions(id)
+			// #endif
 			return
 		}
 		let entry = this.entries.get(id)
@@ -140,7 +155,12 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				const previous = i < entry.blocks.length ? entry.blocks[i] : null
 				const sameSource = previous != null && previous.text == block.text && previous.svgSource == block.svgSource && previous.svgWidth == block.svgWidth && previous.svgHeight == block.svgHeight
 				const layout = prepareMathSourceLayout(block.text, entry.windowWidth)
+				// #ifdef APP-ANDROID
 				layout.sourceIdentity = sameSource ? previous.math?.sourceIdentity : id + ':' + block.key + ':' + version.toString()
+				// #endif
+				// #ifdef APP-HARMONY
+				layout.sourceIdentity = sameSource ? (previous.math?.sourceIdentity ?? null) : id + ':' + block.key + ':' + version.toString()
+				// #endif
 				layout.sourceText = block.text.trim()
 				block.math = layout
 			}
@@ -156,7 +176,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		const previous = entry.blocks
 		entry.contextDirty = false
 		entry.sources = sources
-		prepareCodeBlocks(id, blocks, (prepared: MarkdownTextRenderBlock[]) => {
+		const publishPrepared = (prepared: MarkdownTextRenderBlock[]) => {
 			if (this.entries.get(id) != entry || entry.version != version) return
 			entry.blocks = prepared
 			const changes: UTSJSONObject[] = []
@@ -167,7 +187,12 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				const lines = source.codeLines ?? []
 				const old = i < entry.sent.length ? entry.sent[i] : null
 				const oldLines = old != null && old.key == source.key && old.kind == source.kind ? (old.codeLines ?? []) : []
+				// #ifdef APP-ANDROID
 				const codePatch = buildCodeHtmlPatch(lines, oldLines)
+				// #endif
+				// #ifdef APP-HARMONY
+				const codePatch = { prefixLength: 0, html: '' }
+				// #endif
 				// Only immutable strings and display metadata cross the Worker boundary.
 				const block = {
 					kind: source.kind, key: source.key, html: source.html, text: source.text,
@@ -189,16 +214,27 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 			}
 			if (changes.length == 0 && prepared.length == entry.sent.length && !entry.done) return
 			entry.sent = prepared.slice()
+			// #ifdef APP-ANDROID
 			const settled = entry.done && prepared.every((block: MarkdownTextRenderBlock): boolean =>
 				block.kind != 'code' || block.text.replace(/\r\n/g, '\n') == (block.codeHighlightedText ?? ''))
+			// #endif
+			// #ifdef APP-HARMONY
+			const settled = entry.done
+			// #endif
 			this.postMessage({ action: 'blocks', id: id, length: prepared.length, changes: changes, settled: settled,
 				body: entry.body, theme: entry.theme, windowWidth: entry.windowWidth } as UTSJSONObject)
-		}, previous)
+		}
+		// #ifdef APP-ANDROID
+		prepareCodeBlocks(id, blocks, publishPrepared, previous)
+		// #endif
+		// #ifdef APP-HARMONY
+		publishPrepared(blocks)
+		// #endif
 	}
 }
 // #endif
 
-// #ifndef APP-ANDROID
+// #ifndef APP-ANDROID || APP-HARMONY
 // Worker 入口在非 Android 平台也会生成，保留同名空实现保证编译；运行时不会创建该 Worker。
 export class AiPresentationWorkerTask extends WorkerTaskImpl {
 	override entry() {}

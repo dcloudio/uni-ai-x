@@ -1,6 +1,8 @@
 import { reactive, watch, nextTick, ref } from 'vue';
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-HARMONY
 import { uniAiMdStreamSetContext } from './uni-ai-md-stream-store.uts'
+// #endif
+// #ifdef APP-ANDROID
 import { readAndroidSettings } from '@/uni_modules/uni-ai-x'
 // #endif
 import { defaultLLM, currentUser, llmModelMap } from '../config';
@@ -539,7 +541,7 @@ class UniAi {
 		uniAiMdStreamSetLayoutWidth(uni.getWindowInfo().windowWidth)
 		const restoration = uniAiMdStreamBindMessage(msg, (message: MsgItem) => { this.storageManager.updateStreamingMessage(message) })
 		// #endif
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-HARMONY
 		uniAiMdStreamSetContext(msg._id, msg.body, (msg.search?.sources ?? []).map((source) => source.id))
 		// #endif
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -806,7 +808,7 @@ class UniAi {
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		uniAiMdStreamBindMessage(msg, (message: MsgItem) => { this.storageManager.updateStreamingMessage(message) })
 		// #endif
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-HARMONY
 		uniAiMdStreamSetContext(msg._id, msg.body, (msg.search?.sources ?? []).map((source) => source.id))
 		// #endif
 		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS

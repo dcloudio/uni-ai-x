@@ -27,7 +27,7 @@ import { linkMarkdownFootnotes } from './markdown-footnotes.uts'
 import { linkSearchCitations } from './search-citations.uts'
 import { prepareUniAiMdHtml } from '@/uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts'
 // #endif
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-HARMONY
 import { prepareAndroidPresentation, releaseAndroidPresentation } from '@/uni_modules/uni-ai-x'
 // #endif
 
@@ -323,16 +323,16 @@ export function uniAiMdStreamSetLayoutWidth(width: number) {
 	presentationWidth = width
 	streamEntries.forEach((entry: UniAiMdStreamEntry) => {
 		if (entry.restored) { rebuildRestoredEntry(entry); return }
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-HARMONY
 		if (entry.preparationVersion > 0) prepareAndroidEntry(entry, [])
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-HARMONY
 		refreshEntry(entry, entry.done)
 		// #endif
 	})
 }
 
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-HARMONY
 export function uniAiMdStreamSetContext(msgId: string, body: string, citationIds: number[]) {
 	const entry = entryFor(msgId)
 	if (entry.body == body && entry.citationIds.join(',') == citationIds.join(',')) return
@@ -420,6 +420,31 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		entry.preparationVersion += 1
 		entry.settled = message['settled'] == true && message['body'] == entry.body &&
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
+		// #ifdef APP-HARMONY
+		// Keep Harmony code preparation on its established page path while the
+		// remaining presentation work runs in the worker.
+		const responseVersion = entry.preparationVersion
+		const previousBlocks = entry.textBlocks
+		// Keep the raw delta base current even if code or SVG preparation is async.
+		entry.textBlocks = blocks
+		prepareCodeBlocks(entry.messageId, blocks, (prepared: MarkdownTextRenderBlock[]) => {
+			if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+			prepareStreamSvgFiles(prepared, () => {
+				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+				entry.textBlocks = prepared
+				const publishHarmony = () => {
+					if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+					entry.textBlocks = prepared.slice()
+					notifyEntry(entry)
+				}
+				prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, publishHarmony)
+				prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)
+				publishHarmony()
+			})
+		}, previousBlocks)
+		return
+		// #endif
+		// #ifdef APP-ANDROID
 		// Worker deltas reuse stable blocks. Only changed blocks need image preparation.
 		entry.textBlocks = blocks
 		const published = changed.slice()
@@ -438,6 +463,7 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		}
 		prepareNativeMermaidBlocks(changed, presentationTheme, publish, entry.messageId)
 		notifyEntry(entry)
+		// #endif
 	}, entry.body, entry.citationIds, presentationWidth)
 }
 // #endif
@@ -459,7 +485,7 @@ export function uniAiMdStreamSetTheme(theme: string) {
 }
 
 function rebuildRestoredEntry(entry: UniAiMdStreamEntry) {
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-HARMONY
 	releaseAndroidPresentation(entry.workerId)
 	entry.workerId = entry.messageId + ':' + (++workerSequence).toString()
 	// #endif
@@ -528,11 +554,11 @@ function cloneBlocks(blocks: MarkdownTextRenderBlock[]): MarkdownTextRenderBlock
 export function uniAiMdStreamApply(msgId: string, ops: AiWorkerOp[]): boolean {
 	if (ops.length == 0) return false
 	const entry = entryFor(msgId)
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-HARMONY
 	prepareAndroidEntry(entry, ops)
 	return true
 	// #endif
-	// #ifndef APP-ANDROID
+	// #ifndef APP-ANDROID || APP-HARMONY
 	const applied = entry.adapter.applyOps(ops)
 	refreshEntry(entry)
 	return applied
@@ -543,10 +569,10 @@ export function uniAiMdStreamGetBlocks(msgId: string): MarkdownTextRenderBlock[]
 	const entry = streamEntries.get(msgId)
 	if (entry == null) return emptyBlocks()
 	touchEntry(msgId)
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-HARMONY
 	return entry!.textBlocks
 	// #endif
-	// #ifndef APP-ANDROID
+	// #ifndef APP-ANDROID || APP-HARMONY
 	return cloneBlocks(entry!.textBlocks)
 	// #endif
 }
@@ -556,11 +582,11 @@ export function uniAiMdStreamMarkComplete(msgId: string): void {
 	const entry = streamEntries.get(msgId)
 	if (entry == null) return
 	entry!.done = true
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-HARMONY
 	prepareAndroidEntry(entry!, [], true)
 	return
 	// #endif
-	// #ifndef APP-ANDROID
+	// #ifndef APP-ANDROID || APP-HARMONY
 	entry!.adapter.markComplete()
 	refreshEntry(entry!, true)
 	// #endif
@@ -616,7 +642,7 @@ export function uniAiMdStreamApplyRebuild(msgId: string, ops: AiWorkerOp[]): boo
 	if (ops.length == 0) return markFailed()
 	const applied = uniAiMdStreamApply(msgId, ops)
 	uniAiMdStreamMarkComplete(msgId)
-	// #ifndef APP-ANDROID
+	// #ifndef APP-ANDROID || APP-HARMONY
 	if (streamEntries.get(msgId)!.adapter.getBlocks().length == 0) return markFailed()
 	// #endif
 	return applied
@@ -642,7 +668,7 @@ export function uniAiMdStreamRelease(msgId: string): void {
 	settledMessages.delete(msgId)
 	const entry = streamEntries.get(msgId)
 	if (entry != null && entry.saveRetryTimer != 0) clearTimeout(entry.saveRetryTimer)
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-HARMONY
 	if (entry != null) releaseAndroidPresentation(entry.workerId)
 	// #endif
 	releaseCodeHighlightSessions(msgId)
