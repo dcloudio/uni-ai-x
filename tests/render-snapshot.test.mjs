@@ -400,6 +400,25 @@ test('failed cache validation falls back to one deduplicated rebuild', async () 
   assert.equal(api.uniAiMdStreamRequestRebuild('m', 'hello'), false);
 });
 
+test('Harmony snapshot worker refreshes restored table presentation before publishing it', () => {
+  const replies = [];
+  const table = block({ kind: 'table', html: '<table></table>', columnWidths: [80], rowTextWidths: [[70]] });
+  const { AiSnapshotWorkerTask } = loadUts('uni_modules/uni-ai-x/workers/aiSnapshotWorkerTask.uts', ['AiSnapshotWorkerTask'], {
+    WorkerTaskImpl: class { postMessage(value) { replies.push(value); } },
+    restoreRenderAssets: value => value,
+    prepareTablePresentation: (html, columns, rows, theme) => {
+      assert.equal(html, table.html);
+      assert.deepEqual(plain(columns), table.columnWidths);
+      assert.deepEqual(plain(rows), table.rowTextWidths);
+      return { html, theme };
+    },
+  }, ['APP', 'APP-HARMONY']);
+  new AiSnapshotWorkerTask().onMessage({ id: 1, action: 'restore', body: 'hello',
+    snapshot: { ...snapshot([table, block()]), theme: 'dark' } });
+  assert.equal(replies[0].snapshot.blocks[0].table.theme, 'dark');
+  assert.equal(replies[0].snapshot.blocks[1].table, undefined);
+});
+
 test('background message writes, history and deletion preserve FIFO order and release assets', () => {
   const data = new Map();
   const removed = [];

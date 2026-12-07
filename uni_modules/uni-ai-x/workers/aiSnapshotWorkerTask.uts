@@ -1,6 +1,9 @@
 // #ifdef APP-ANDROID || APP-HARMONY
 import { RenderSnapshot, renderContentKey, persistRenderAssets, restoreRenderAssets, deleteRenderAssets } from '../utssdk/worker/index.uts'
 // #endif
+// #ifdef APP-HARMONY
+import { prepareTablePresentation } from '../utssdk/worker/table-presentation.uts'
+// #endif
 
 export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 	constructor() { super() }
@@ -84,6 +87,13 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 				this.postMessage({ id: id, snapshot: stored } as UTSJSONObject)
 			} else {
 				const restored = restoreRenderAssets(snapshot, body, assetRoot, assetDisplayRoot)
+				// #ifdef APP-HARMONY
+				if (restored != null) {
+					for (const block of restored.blocks) {
+						if (block.kind == 'table') block.table = prepareTablePresentation(block.html, block.columnWidths, block.rowTextWidths, restored.theme)
+					}
+				}
+				// #endif
 				// if (restored != null && restored.assets.length > 0) console.info('[render-snapshot] assets restored: count=' + restored.assets.length)
 				this.postMessage({ id: id, snapshot: restored } as UTSJSONObject)
 			}
