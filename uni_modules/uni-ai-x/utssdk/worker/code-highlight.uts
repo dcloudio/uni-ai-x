@@ -1,4 +1,11 @@
 const grammarList = ['javascript', 'python', 'typescript', 'javascriptReact', 'html', 'css', 'cpp', 'dart', 'go', 'java', 'lua', 'php', 'r', 'sql', 'json', 'jsonc', 'jsonl', 'c', 'cuda-cpp', 'xml', 'xsl']
+// #ifdef APP-HARMONY
+import fs from '@ohos.file.fs'
+let harmonyGrammarRoot = ''
+export function setCodeHighlightGrammarRoot(path: string) {
+	harmonyGrammarRoot = path
+}
+// #endif
 // Import all grammar files - start
 // #ifndef APP-ANDROID || APP-HARMONY
 import javascriptGrammar from '@/static/app/uni-highlight-grammar/javascript.tmLanguage.json'
@@ -320,11 +327,20 @@ function scopeClassName(scopes: string[] | null): string {
 }
 
 function getTmlFile(filePaths: TmlFile[]) {
+	// #ifndef APP-HARMONY
 	let fileManager = uni.getFileSystemManager()
+	// #endif
 	let res = {}
 	try {
 		filePaths.forEach(item => {
+			// #ifdef APP-HARMONY
+			if (harmonyGrammarRoot.length == 0) throw new Error('代码高亮语法路径未初始化')
+			const filename = item.path.substring(item.path.lastIndexOf('/') + 1)
+			const content = fs.readTextSync(harmonyGrammarRoot + '/' + filename)
+			// #endif
+			// #ifndef APP-HARMONY
 			let content = fileManager.readFileSync(item.path, 'utf-8') as string
+			// #endif
 			res[item.scopeName] = JSON.parse(content)
 		})
 	} catch (err) {
@@ -334,7 +350,7 @@ function getTmlFile(filePaths: TmlFile[]) {
 	return res
 }
 
-function initUniCodeHighlighter(callBack: () => void, onError: (message: string) => void){
+function initUniCodeHighlighter(callBack: () => void, onFailure: (message: string) => void){
 	if (uniCodeHighlighter == null) {
 		// #ifndef APP-ANDROID || APP-HARMONY
 		// 根据 grammarList 生成tmls
@@ -383,7 +399,7 @@ function initUniCodeHighlighter(callBack: () => void, onError: (message: string)
 			callBack()
 		}).catch((error: any) => {
 			highlighterInitialization = null
-			onError(error.message ?? '代码高亮初始化失败')
+			onFailure(error.message ?? '代码高亮初始化失败')
 		})
 		// #endif
 	} else {

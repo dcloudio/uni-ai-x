@@ -435,31 +435,28 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
 		// #ifdef APP-HARMONY
 		const responseVersion = entry.preparationVersion
-		const previousBlocks = entry.textBlocks
-		// Keep the raw delta base current even if code or SVG preparation is async.
+		// Code HTML and highlighting are complete Worker outputs; only native image presentation stays here.
 		entry.textBlocks = blocks
-		prepareCodeBlocks(entry.messageId, blocks, (prepared: MarkdownTextRenderBlock[]) => {
+		const prepared = blocks
+		prepareStreamSvgFiles(prepared, () => {
 			if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-			prepareStreamSvgFiles(prepared, () => {
+			entry.textBlocks = prepared
+			let publishQueued = false
+			const publishHarmony = () => {
 				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-				entry.textBlocks = prepared
-				let publishQueued = false
-				const publishHarmony = () => {
+				if (publishQueued) return
+				publishQueued = true
+				Promise.resolve().then(() => {
+					publishQueued = false
 					if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-					if (publishQueued) return
-					publishQueued = true
-					Promise.resolve().then(() => {
-						publishQueued = false
-						if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-						entry.textBlocks = prepared.slice()
-						notifyEntry(entry)
-					})
-				}
-				prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, publishHarmony)
-				prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)
-				publishHarmony()
-			})
-		}, previousBlocks)
+					entry.textBlocks = prepared.slice()
+					notifyEntry(entry)
+				})
+			}
+			prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, publishHarmony)
+			prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)
+			publishHarmony()
+		})
 		return
 		// #endif
 		// #ifdef APP-ANDROID
