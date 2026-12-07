@@ -15,7 +15,7 @@ import { prepareHarmonySvgImageSource } from './harmony-svg-workaround.uts'
 import { pluginBackgroundFor } from './plugin-theme.uts'
 import type { MsgItem } from '../types.uts'
 // #ifdef APP-ANDROID || APP-HARMONY
-import { RenderSnapshot, RENDER_SNAPSHOT_VERSION, renderContentKey } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
+import { RenderSnapshot, RENDER_SNAPSHOT_VERSION } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
 // #endif
 // #ifdef APP-ANDROID || APP-HARMONY
 // 命名空间导入：被条件编译屏蔽的具名导入仍会被 Rollup 解析并报缺失导出，命名空间成员不校验。
@@ -147,7 +147,7 @@ function persistCompleteEntry(entry: UniAiMdStreamEntry) {
 	const theme = presentationTheme
 	const width = presentationWidth
 	entry.savingVersion = version
-	const snapshot: RenderSnapshot = { version: RENDER_SNAPSHOT_VERSION, bodyKey: renderContentKey(body), theme: theme,
+	const snapshot: RenderSnapshot = { version: RENDER_SNAPSHOT_VERSION, bodyKey: '', theme: theme,
 		width: width, citations: (message.search?.sources ?? []).map((source) => source.id).join(','), assets: [], blocks: cloneBlocks(entry.textBlocks) }
 	const isCurrent = (): boolean => streamEntries.get(entry.messageId) == entry && entry.preparationVersion == version && message.body == body && presentationTheme == theme && presentationWidth == width
 	const attempt = () => {
