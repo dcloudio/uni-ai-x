@@ -74,7 +74,8 @@ export function prepareAndroidPresentation(id: string, ops: UTSJSONObject[], don
 		// Resolve application paths on the page; the Worker reads and parses the files itself.
 		// #ifdef APP-HARMONY
 		message['grammarRoot'] = realHarmonyAssetPath('/static/app/uni-highlight-grammar')
-		const cacheRoot = uni.env.CACHE_PATH.replace(/\/+$/, '')
+		const cachePath: string = uni.env.CACHE_PATH
+		const cacheRoot: string = cachePath.replace(/\/+$/, '')
 		message['svgDisplayRoot'] = cacheRoot + '/ai-svg-cache'
 		message['svgRoot'] = realHarmonyAssetPath(cacheRoot + '/ai-svg-cache')
 		// #endif
