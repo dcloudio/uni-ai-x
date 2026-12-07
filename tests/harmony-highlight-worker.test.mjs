@@ -6,6 +6,37 @@ import { loadUts } from './uts-loader.mjs';
 const flags = ['APP', 'APP-HARMONY'];
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+test('Harmony presentation localizes repeated formula SVGs and preserves failed sources', () => {
+  const writes = [];
+  const { prepareHarmonyPresentationSvg } = loadUts(
+    'uni_modules/uni-ai-x/utssdk/worker/snapshot-files-harmony.uts', ['prepareHarmonyPresentationSvg'], {
+      util: { Base64Helper: class { decodeSync(value) {
+        if (value === 'AAAA') throw new Error('write failure');
+        return new Uint8Array([1]);
+      } } },
+      fs: {
+        OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+        accessSync() { return true; },
+        openSync: path => ({ fd: path }),
+        writeSync(path) { writes.push(path); return 1; },
+        closeSync() {},
+      },
+    }, flags);
+  const svg = 'data:image/svg+xml;base64,PHN2Zz4=';
+  const failed = 'data:image/svg+xml;base64,AAAA';
+  const math = { src: svg, width: 20 };
+  const block = { kind: 'table', svgSource: svg, math, mermaidImageSource: failed,
+    table: { html: 'previous' }, html: '<img class="math" src="' + svg + '">' };
+  assert.equal(prepareHarmonyPresentationSvg(block, '/cache', 'unifile://cache'), false);
+  assert.equal(writes.length, 1);
+  assert.match(block.svgSource, /^unifile:\/\/cache\/worker-/);
+  assert.equal(block.math.src, block.svgSource);
+  assert.equal(math.src, svg);
+  assert.ok(block.html.includes(block.svgSource));
+  assert.equal(block.table, null);
+  assert.equal(block.mermaidImageSource, failed);
+});
+
 function setup() {
   const requests = [], messages = [], releases = [], roots = [];
   const rich = loadUts('uni_modules/uni-ai-x/utssdk/worker/markdown-rich-text.uts', ['markdownCodeTokenToRichTextNodes']);

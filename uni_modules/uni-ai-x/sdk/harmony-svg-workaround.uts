@@ -26,11 +26,12 @@ const svgSourceFiles = new Map<string, string>()
 const svgSourceOrder = [] as string[]
 const pendingSvgWrites = new Map<string, SvgImageSourceCallback[]>()
 const SVG_SOURCE_CACHE_LIMIT = 128
+const svgCacheSessionStartedAt = Date.now()
 
 // Only startup orphans can be removed: current-run snapshots may still own file paths.
 export function cleanupPreviousSvgFiles(protectedSources: string[]) {
 	// #ifdef APP-HARMONY || APP-ANDROID
-	const directory = uni.env.CACHE_PATH + '/ai-svg-cache/'
+	const directory = uni.env.CACHE_PATH.replace(/\/+$/, '') + '/ai-svg-cache/'
 	const protectedFiles = new Set<string>(protectedSources)
 	const finish = () => {
 		svgStartupCleanupFinished = true
@@ -44,7 +45,9 @@ export function cleanupPreviousSvgFiles(protectedSources: string[]) {
 				if (index >= result.files.length) { finish(); return }
 				const name = result.files[index++]
 				const path = directory + name
-				if (!/^\d+-\d+\.svg$/.test(name) || protectedFiles.has(path) || svgFilesCreatedDuringCleanup.has(path)) {
+				const workerFile = /^worker-(\d+)-\d+-\d+\.svg$/.exec(name)
+				const oldWorkerFile = workerFile != null && parseFloat(workerFile[1] ?? '') < svgCacheSessionStartedAt
+				if ((!/^\d+-\d+\.svg$/.test(name) && !oldWorkerFile) || protectedFiles.has(path) || svgFilesCreatedDuringCleanup.has(path)) {
 					setTimeout(removeNext, 0)
 					return
 				}

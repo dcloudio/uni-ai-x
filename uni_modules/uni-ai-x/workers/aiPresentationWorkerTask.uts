@@ -7,6 +7,7 @@ import { prepareCodeBlocks, buildCodeHtmlPatch } from '../utssdk/worker/code-pre
 import { releaseCodeHighlightSessions, closeCodeHighlightWorker } from '../utssdk/worker/code-highlight.uts'
 // #ifdef APP-HARMONY
 import { setCodeHighlightGrammarRoot } from '../utssdk/worker/code-highlight.uts'
+import { prepareHarmonyPresentationSvg } from '../utssdk/worker/snapshot-files-harmony.uts'
 // #endif
 import { prepareTablePresentation } from '../utssdk/worker/table-presentation.uts'
 import { markdownFootnotes, linkMarkdownFootnotes, linkSearchCitations } from '../utssdk/worker/presentation-links.uts'
@@ -35,6 +36,10 @@ class PresentationEntry {
 	noteKeys = ''
 	citationIds: number[] = []
 	contextDirty = false
+	// #ifdef APP-HARMONY
+	svgRoot = ''
+	svgDisplayRoot = ''
+	// #endif
 }
 
 function sameDisplayBlock(a: MarkdownTextRenderBlock, b: MarkdownTextRenderBlock): boolean {
@@ -82,6 +87,8 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		try {
 			// #ifdef APP-HARMONY
 			setCodeHighlightGrammarRoot((payload['grammarRoot'] as string | null) ?? '')
+			current.svgRoot = (payload['svgRoot'] as string | null) ?? ''
+			current.svgDisplayRoot = (payload['svgDisplayRoot'] as string | null) ?? ''
 			// #endif
 			const theme = payload['theme'] as string
 			if (current.theme != theme) {
@@ -204,6 +211,11 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 					mermaidRenderFailed: source.mermaidRenderFailed ?? false,
 					svgSource: source.svgSource, svgWidth: source.svgWidth, svgHeight: source.svgHeight
 				} as UTSJSONObject
+				// #ifdef APP-HARMONY
+				if (entry.svgRoot.length > 0) {
+					block['svgPrepared'] = prepareHarmonyPresentationSvg(block, entry.svgRoot, entry.svgDisplayRoot)
+				}
+				// #endif
 				changes.push({ index: i, block: block } as UTSJSONObject)
 			}
 			if (changes.length == 0 && prepared.length == entry.sent.length && !entry.done) return

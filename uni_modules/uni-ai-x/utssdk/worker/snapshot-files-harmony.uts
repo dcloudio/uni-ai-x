@@ -61,4 +61,58 @@ export function harmonyRenderAssetFileSystem(cacheRoot: string | null = null) {
 		}
 	}
 }
+
+const svgPrefix = 'data:image/svg+xml;base64,'
+const session = Math.floor(Math.random() * 100000000).toString()
+const cachedFiles = new Map<string, string>()
+let sequence = 0
+
+export function prepareHarmonyPresentationSvg(block: UTSJSONObject, root: string, displayRoot: string): boolean {
+	let prepared = true
+	const localize = (source: string): string => {
+		if (!source.startsWith(svgPrefix)) return source
+		if (root.length == 0 || displayRoot.length == 0) { prepared = false; return source }
+		const cached = cachedFiles.get(source)
+		if (cached != null) return cached
+		const fs = harmonyRenderAssetFileSystem()
+		const name = 'worker-' + Date.now().toString() + '-' + session + '-' + (++sequence).toString() + '.svg'
+		try {
+			try { fs.accessSync(root) } catch (_) { fs.mkdirSync(root, true) }
+			fs.writeFileSync(root + '/' + name, source.substring(svgPrefix.length), 'base64')
+		} catch (_) {
+			prepared = false
+			return source
+		}
+		const displayPath = displayRoot + '/' + name
+		if (cachedFiles.size >= 128) cachedFiles.clear()
+		cachedFiles.set(source, displayPath)
+		return displayPath
+	}
+	block['svgSource'] = localize((block['svgSource'] as string | null) ?? '')
+	block['mermaidImageSource'] = localize((block['mermaidImageSource'] as string | null) ?? '')
+	const math = block['math'] as UTSJSONObject | null
+	const mathSource = (math?.['src'] as string | null) ?? ''
+	if (math != null && mathSource.startsWith(svgPrefix)) {
+		block['math'] = { ...math, src: localize(mathSource) } as UTSJSONObject
+	}
+	const kind = block['kind'] as string
+	if (kind != 'html' && kind != 'table') return prepared
+	const html = block['html'] as string
+	if (html.indexOf(svgPrefix) < 0) return prepared
+	let updated = html
+	const tags = html.match(/<img\b[^>]*>/g) ?? [] as string[]
+	for (const tag of tags) {
+		if (!/class="[^"]*\bmath\b[^"]*"/.test(tag)) continue
+		const match = tag.match(/src="(data:image\/svg\+xml;base64,[A-Za-z0-9+/=\r\n]+)"/)
+		if (match == null) continue
+		const source = match[1] ?? ''
+		const file = localize(source)
+		if (file != source) updated = updated.split(tag).join(tag.replace(source, file))
+	}
+	if (updated != html) {
+		block['html'] = updated
+		if (kind == 'table') block['table'] = null
+	}
+	return prepared
+}
 // #endif

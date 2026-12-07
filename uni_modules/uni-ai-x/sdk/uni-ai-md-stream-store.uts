@@ -408,6 +408,9 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		// #ifdef APP-ANDROID
 		const changed: MarkdownTextRenderBlock[] = []
 		// #endif
+		// #ifdef APP-HARMONY
+		const unpreparedSvg: MarkdownTextRenderBlock[] = []
+		// #endif
 		for (let i = 0; i < deltas.length; i++) {
 			const index = deltas[i]['index'] as number
 			const wireBlock = deltas[i]['block'] as UTSJSONObject
@@ -420,6 +423,9 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			}
 			block.codeHtml = previousHtml.slice(0, prefix) + (block.codeHtml ?? '')
 			blocks[index] = block
+			// #ifdef APP-HARMONY
+			if (wireBlock['svgPrepared'] != true) unpreparedSvg.push(block)
+			// #endif
 			// #ifdef APP-ANDROID
 			changed.push(block)
 			// #endif
@@ -429,10 +435,10 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
 		// #ifdef APP-HARMONY
 		const responseVersion = entry.preparationVersion
-		// Code HTML and highlighting are complete Worker outputs; only native image presentation stays here.
+		// Keep the raw delta base current while retrying any failed SVG writes.
 		entry.textBlocks = blocks
 		const prepared = blocks
-		prepareStreamSvgFiles(prepared, () => {
+		prepareStreamSvgFiles(unpreparedSvg, () => {
 			if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
 			entry.textBlocks = prepared
 			let publishQueued = false
@@ -447,7 +453,7 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 					notifyEntry(entry)
 				})
 			}
-			prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, publishHarmony)
+			prepareNativeInlineMathBlocks(entry.messageId, unpreparedSvg, presentationTheme, publishHarmony)
 			prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)
 			publishHarmony()
 		})
