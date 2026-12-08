@@ -240,6 +240,28 @@ test('default follow keeps a third-screen buffer and settles smoothly only after
   }
 });
 
+test('completion follows a late height change after first reaching the bottom', () => {
+  const api = controller();
+  try {
+    api.layout.height = 3500;
+    api.setState('processing');
+    api.frames(1600);
+    api.message.rendered = true;
+    api.setState('completed');
+    for (let i = 0; i < 100 && 3000 - api.layout.top > 1; i++) api.frames(1);
+    assert.ok(Math.abs(api.layout.top - 3000) <= 1);
+    api.frames(14);
+
+    api.layout.height += 104;
+    api.frames(100);
+    assert.ok(Math.abs(api.layout.top - 3104) <= 1);
+
+    api.layout.height += 100;
+    api.frames(100);
+    assert.ok(Math.abs(api.layout.top - 3104) <= 1);
+  } finally { api.cancelBottomScroll(); }
+});
+
 test('interrupting default follow prevents output and completion from resuming motion', () => {
   const api = controller();
   try {

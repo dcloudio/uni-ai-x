@@ -694,6 +694,11 @@
 	let followStableHeight = -1
 	let followStableSince = 0
 	let followFinalReady = false
+	let followBottomSince = 0
+	let followBottomHoldMs = 0
+	// #ifdef APP-HARMONY
+	followBottomHoldMs = 350
+	// #endif
 	let enteredStreamingChat = false
 	// #ifndef MP-WEIXIN
 	let bottomFollowFrame = 0
@@ -712,6 +717,7 @@
 		followStableHeight = -1
 		followStableSince = 0
 		followFinalReady = false
+		followBottomSince = 0
 		// #ifndef MP-WEIXIN
 		if (bottomFollowFrame != 0) cancelAnimationFrame(bottomFollowFrame)
 		bottomFollowFrame = 0
@@ -730,10 +736,10 @@
 		if (!finished || Math.abs(bottom - followStableHeight) > 1) {
 			followStableHeight = bottom
 			followStableSince = timestamp
-			followFinalReady = false
-		} else if (timestamp - followStableSince >= 150) {
-			followFinalReady = true
+			followBottomSince = 0
 		}
+		if (!finished) followFinalReady = false
+		else if (timestamp - followStableSince >= 150) followFinalReady = true
 		// #ifdef MP
 		return bottom
 		// #endif
@@ -762,9 +768,15 @@
 				scrollTop.value = Math.min(bottom, top + step)
 			}
 			if (followFinalReady && remaining <= 1) {
-				cancelBottomScroll()
-				followChatId = ''
-				return
+				// A lazily measured last row can still resize after the first arrival.
+				if (followBottomSince == 0) followBottomSince = timestamp
+				if (timestamp - followBottomSince >= followBottomHoldMs) {
+					cancelBottomScroll()
+					followChatId = ''
+					return
+				}
+			} else {
+				followBottomSince = 0
 			}
 			// #ifdef APP-HARMONY
 			// When already at the buffered target, avoid measuring the native
