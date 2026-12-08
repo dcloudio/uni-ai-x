@@ -46,3 +46,56 @@ test('真正的后继代码块仍等待 HTML 尾部提交且不会冻结半段�
   assert.ok(display.blocks[0].html.includes('引用正文'));
   assert.equal(display.blocks[1].kind, 'code');
 });
+
+test('鸿蒙表格预览保持独立，追加行和提交沿用同一个块', () => {
+  const table = loadUts('uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts',
+    ['completeMarkdownTableRows', 'markdownTableRows'], {}, ['APP', 'APP-HARMONY']);
+  const { UniAiMdHtmlStreamAdapter: HarmonyAdapter } = loadUts(
+    'uni_modules/uni-ai-x/utssdk/worker/uni-ai-md-html.uts', ['UniAiMdHtmlStreamAdapter'],
+    { ...html, ...table }, ['APP', 'APP-HARMONY'],
+  );
+  const adapter = new HarmonyAdapter();
+  const state = new MessageDisplayState();
+  const msg = { _id: 'table-boundary', body: 'markdown', rendered: false };
+  const heading = '<h2>表格</h2>';
+  const header = '<table><thead><tr><th>姓名</th></tr></thead>';
+  const complete = header + '<tbody><tr><td>张三</td></tr></tbody></table>';
+  const read = () => readMessageDisplay(state, msg, adapter.getBlocks(), false, 'light', 390).blocks;
+
+  adapter.applyOps([op(3, heading, 0), op(2, header + '</table>', 1)]);
+  const preview = read();
+  assert.equal(preview.length, 1);
+  assert.equal(preview[0].html, heading);
+  assert.equal(table.completeMarkdownTableRows(header + '</table>'), '');
+
+  adapter.applyOps([op(2, header + '<tbody><tr><td>张', 1)]);
+  assert.equal(read().length, 1);
+
+  adapter.applyOps([op(2, complete, 1)]);
+  const updated = read()[1];
+  assert.equal(updated.kind, 'table');
+  assert.equal(updated.isComplete, false);
+  assert.ok(updated.html.includes('张三'));
+  assert.equal(table.markdownTableRows(updated.html).rows.length, 2);
+
+  const extended = complete.replace('</tbody>', '<tr><td>李四</td></tr></tbody>');
+  adapter.applyOps([op(2, complete.replace('</tbody></table>', '<tr><td>李'), 1)]);
+  assert.equal(read()[1].html, updated.html);
+  adapter.applyOps([op(2, extended, 1)]);
+  const appended = read()[1];
+  assert.equal(appended.key, updated.key);
+  assert.deepEqual(table.markdownTableRows(appended.html).rows.slice(0, 2), table.markdownTableRows(updated.html).rows);
+
+  adapter.applyOps([op(3, extended, 1), op(3, '<p>表格结束</p>', 2)]);
+  const committed = read();
+  assert.equal(committed[0].html, heading);
+  assert.equal(committed[1].key, updated.key);
+  assert.equal(committed[1].kind, 'table');
+  assert.equal(committed[1].isComplete, true);
+  assert.equal(committed[2].html, '<p>表格结束</p>');
+
+  adapter.applyOps([op(2, header + '</table>', 3)]);
+  assert.equal(read().length, 3);
+  adapter.applyOps([op(3, header + '</table>', 3)]);
+  assert.equal(read()[3].isComplete, true);
+});

@@ -5,6 +5,9 @@ import {
 	findOpenTag,
 	prepareMarkdownTable
 } from './markdown-html.uts'
+// #ifdef APP-HARMONY
+import { completeMarkdownTableRows } from './markdown-html.uts'
+// #endif
 
 /**
  * uni-ai-md HTML/DATA 流渲染条目。
@@ -335,16 +338,25 @@ export class UniAiMdHtmlStreamAdapter {
 					entry.isComplete = false
 					entry.blockIndex = this.tailIndex
 					result.push(entry)
-				// #ifdef APP-ANDROID
+				// #ifdef APP-ANDROID || APP-HARMONY
 				} else if (topLevelTag(this.tailContent) == 'table') {
-					const prepared = prepareMarkdownTable(this.tailContent, result.length)
-					const entry = this.newEntry('table', key)
-					entry.html = prepared.html
-					entry.columnWidths = prepared.columnWidths
-					entry.rowTextWidths = prepared.rowTextWidths
-					entry.isComplete = false
-					entry.blockIndex = this.tailIndex
-					result.push(entry)
+					// Keep the table separate from preceding HTML so its key survives commit.
+					// #ifdef APP-HARMONY
+					const tableHtml = completeMarkdownTableRows(this.tailContent)
+					// #endif
+					// #ifndef APP-HARMONY
+					const tableHtml = this.tailContent
+					// #endif
+					if (tableHtml.length > 0) {
+						const prepared = prepareMarkdownTable(tableHtml, result.length)
+						const entry = this.newEntry('table', key)
+						entry.html = prepared.html
+						entry.columnWidths = prepared.columnWidths
+						entry.rowTextWidths = prepared.rowTextWidths
+						entry.isComplete = false
+						entry.blockIndex = this.tailIndex
+						result.push(entry)
+					}
 				// #endif
 				} else if (isOpenTagPrefix(this.tailContent.trim(), 'svg')) {
 					const entry = this.newEntry('image', key)
