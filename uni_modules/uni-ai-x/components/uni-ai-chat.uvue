@@ -706,6 +706,12 @@
 	// #endif
 	// #ifdef APP-HARMONY
 	let bottomFollowIdleTimer = 0
+	function wakeIdleBottomFollow() {
+		if (bottomFollowIdleTimer == 0 || !bottomFollowEnabled) return
+		clearTimeout(bottomFollowIdleTimer)
+		bottomFollowIdleTimer = 0
+		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
+	}
 	// #endif
 	function cancelBottomScroll() {
 		bottomScrollVersion += 1
@@ -784,10 +790,7 @@
 			if (remaining <= 1) {
 				bottomFollowLastTime = 0
 				bottomFollowIdleTimer = setTimeout(() => {
-					bottomFollowIdleTimer = 0
-					if (bottomFollowEnabled && !viewDisposed && followChatId == chatActiveId.value) {
-						bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
-					}
+					wakeIdleBottomFollow()
 				}, 80)
 				return
 			}
@@ -1083,6 +1086,10 @@
 		await nextTick()
 		scrollUpdateQueued = false
 		if (viewDisposed || chatId != chatActiveId.value) return
+		// #endif
+		// #ifdef APP-HARMONY
+		// Recheck after a presentation update without waiting for the idle poll.
+		wakeIdleBottomFollow()
 		// #endif
 		setIsInScrollBottom()
 	})

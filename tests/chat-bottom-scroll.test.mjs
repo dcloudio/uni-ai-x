@@ -26,7 +26,7 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
   const idleTimers = new Map();
   let frameId = 0, frameTime = 0;
   const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) +
-    '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
+    '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, wakeIdleBottomFollow, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
     viewDisposed: false, chatActiveId, scrollTop, currentScrollTop: 0,
     scrollDiagnostic() {}, SCROLL_DIAGNOSTICS_ENABLED: false,
     uniAi, displayStates: new Map([['m', display]]),
@@ -161,6 +161,30 @@ test('buffered follow tracks height changes and allows repeated interruption and
   } finally {
     api.cancelBottomScroll();
   }
+});
+
+test('new layout wakes idle follow on the next frame and touch cancels a queued wake', () => {
+  const api = controller();
+  try {
+    api.layout.height = 500;
+    api.startFollow();
+    api.frames(1);
+    assert.equal(api.commands.length, 0);
+
+    api.layout.height = 800;
+    api.wakeIdleBottomFollow();
+    api.wakeIdleBottomFollow();
+    api.frames(1);
+    assert.equal(api.commands.length, 1);
+    api.frames(100);
+
+    api.layout.height = 1000;
+    api.wakeIdleBottomFollow();
+    api.cancelBottomScroll();
+    const count = api.commands.length;
+    api.frames(10);
+    assert.equal(api.commands.length, count);
+  } finally { api.cancelBottomScroll(); }
 });
 
 test('touch or chat changes cancel an outstanding click before another scroll command', async () => {
