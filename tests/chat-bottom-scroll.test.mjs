@@ -7,7 +7,7 @@ import test from 'node:test';
 function controller(pendingPresentation = false, quantizedScroll = false) {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
   const source = full.slice(full.indexOf('let bottomScrollVersion'), full.indexOf('\n\tfunction clearTimer'))
-    .replace(/\/\/ #ifdef MP-WEIXIN[\s\S]*?\/\/ #endif/g, '')
+    .replace(/\/\/ #ifdef MP(?:-WEIXIN)?\b[\s\S]*?\/\/ #endif/g, '')
     + full.slice(full.indexOf('\twatch(state,'), full.indexOf('\n\tfunction resetScrollStateForEmptyChat'));
   const message = { _id: 'm', from_uid: 'uni-ai', body: 'initial', rendered: pendingPresentation };
   const msgList = { value: [{ _id: 'user', from_uid: 'user' }, message] };
@@ -23,6 +23,7 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
   const state = { value: 'processing' };
   let stateChanged, userMessageChanged;
   const frames = new Map();
+  const idleTimers = new Map();
   let frameId = 0, frameTime = 0;
   const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) +
     '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
@@ -35,7 +36,14 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
     },
     computed: getter => ({ get value() { return getter(); } }), tr: text => text,
     hasMessageRenderTasks: () => false,
-    setIsInScrollBottom() {}, nextTick: () => Promise.resolve(), setTimeout, setInterval, clearInterval,
+    setIsInScrollBottom() {}, nextTick: () => Promise.resolve(), setInterval, clearInterval,
+    setTimeout(callback, delay) {
+      if (delay !== 80) return setTimeout(callback, delay);
+      const id = ++frameId;
+      idleTimers.set(id, { callback, deadline: frameTime + delay });
+      return id;
+    },
+    clearTimeout(id) { if (!idleTimers.delete(id)) clearTimeout(id); },
     requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: id => frames.delete(id),
     uni: { getElementById: () => ({ get scrollHeight() { return layout.height; },
@@ -45,6 +53,11 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
     frames(count) {
       for (let i = 0; i < count; i++) {
         frameTime += 16;
+        for (const [id, { callback, deadline }] of idleTimers) {
+          if (deadline > frameTime) continue;
+          idleTimers.delete(id);
+          callback();
+        }
         const pending = [...frames.values()];
         frames.clear();
         pending.forEach(callback => callback(frameTime));

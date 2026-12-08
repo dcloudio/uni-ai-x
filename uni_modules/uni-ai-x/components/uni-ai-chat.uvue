@@ -543,7 +543,7 @@
 		// otherwise invalidated historical rows read the loop's final message.
 		return computed<ChatRenderItem[]>(() => buildMessageRows(msg))
 	}
-	const renderItemList = computed<ChatRenderItem[]>(() => {
+	const allRenderItems = computed<ChatRenderItem[]>(() => {
 		const items: ChatRenderItem[] = []
 		for (const msg of msgList.value) {
 			let cached = messageComputations.get(msg._id)
@@ -553,6 +553,54 @@
 			}
 			items.push(...cached.rows.value)
 		}
+		return items
+	})
+	// #ifdef APP-HARMONY
+	const initialHtmlRow = computed<ChatRenderItem | null>(() => {
+		if (state.value != 'processing' || enteredStreamingChat) return null
+		const replyId = uniAi.lastAiMsg?._id
+		return allRenderItems.value.find((item: ChatRenderItem): boolean =>
+			item.isAi && item.msg._id == replyId && item.parts[0]?.kind == 'html') ?? null
+	})
+	const measuredInitialHtmlRowKey = ref('')
+	watch(() => initialHtmlRow.value?.key ?? '', (key: string, _previous: string, onCleanup) => {
+		const rowId = initialHtmlRow.value?.id
+		if (rowId == null) return
+		let frame = 0
+		let laidOut = false
+		const deadline = Date.now() + 500
+		const measure = () => {
+			let hasHeight = false
+			try {
+				const row = uni.getElementById(rowId)
+				hasHeight = row != null && row.getBoundingClientRect().height > 0
+			} catch (_) {
+				// The JS list item can be available before its native element is attached.
+			}
+			if ((laidOut && hasHeight) || Date.now() >= deadline) {
+				measuredInitialHtmlRowKey.value = key
+			} else {
+				laidOut = hasHeight
+				frame = requestAnimationFrame(measure)
+			}
+		}
+		frame = requestAnimationFrame(measure)
+		onCleanup(() => cancelAnimationFrame(frame))
+	}, { flush: 'post' })
+	// #endif
+
+	const renderItemList = computed<ChatRenderItem[]>(() => {
+		const items = allRenderItems.value
+		// #ifdef APP-HARMONY
+		const htmlRow = initialHtmlRow.value
+		if (htmlRow != null && htmlRow.key != measuredInitialHtmlRowKey.value) {
+			// Tables can paint before the preceding native rich-text has laid out.
+			const htmlIndex = items.indexOf(htmlRow)
+			const tableIndex = items.findIndex((item: ChatRenderItem, index: number): boolean =>
+				index > htmlIndex && item.msg == htmlRow.msg && item.parts[0]?.kind == 'table')
+			if (tableIndex >= 0) return items.slice(0, tableIndex)
+		}
+		// #endif
 		return items
 	})
 	
