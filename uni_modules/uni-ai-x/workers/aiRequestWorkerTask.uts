@@ -299,7 +299,7 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 			const session = this.uniAiMdSession
 			if (session > 0) {
 				try {
-					this.appendUniAiMdOps(this.sourceTail.finish(finishSession(session)))
+					this.appendUniAiMdOps(finishSession(session))
 				} catch {
 					this.failUniAiMd('uni_ai_md_finish_failed', 'uni-ai-md 完成解析失败')
 					return
@@ -311,7 +311,7 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 			const session = this.uniAiMdSession
 			if (session != null) {
 				try {
-					this.appendUniAiMdOps(this.sourceTail.finish(finishSession(session) ?? null))
+					this.appendUniAiMdOps(finishSession(session) ?? null)
 				} catch {
 					this.failUniAiMd('uni_ai_md_finish_failed', 'uni-ai-md 完成解析失败')
 					return

@@ -253,17 +253,12 @@ export class UniAiMdHtmlStreamAdapter {
 	private provisionalLastHtml: string = ''
 	private blocks: UniAiMdHtmlRenderBlock[] = []
 	private dirty: boolean = true
-	private pendingSource: string = ''
 
 	applyOps(ops: AiWorkerOp[]): boolean {
 		let applied = false
 		for (let index = 0; index < ops.length; index++) {
 			const op = ops[index]
-			if (op.kind == 'source') {
-				this.pendingSource = op.content
-				applied = true
-				continue
-			}
+			if (op.kind == 'source') continue
 			if (op.op == 4) {
 				this.reset()
 				applied = true
@@ -315,7 +310,6 @@ export class UniAiMdHtmlStreamAdapter {
 
 	// HTML 的最终块可能晚于完成通知；保留尾块，等待同序号提交替换。
 	markComplete(): void {
-		this.pendingSource = ''
 		if (this.tailKind == 'data') this.finalizeTail()
 		this.dirty = true
 	}
@@ -326,9 +320,9 @@ export class UniAiMdHtmlStreamAdapter {
 			if (this.tailContent.length > 0) {
 				const key = 'uni-ai-md-e' + result.length.toString()
 				if (this.tailKind == 'data') {
-					const entry = this.buildDataEntry(parseEnvelope(this.tailContent), this.tailContent, this.tailIndex, key)
+					const entry = this.buildDataEntry(parseEnvelope(this.tailContent), this.tailIndex, key)
 					if (entry.kind == 'mermaid') entry.isComplete = false
-					result.push(entry)
+					if (entry.kind != 'render-error') result.push(entry)
 				} else if (isCodeTail(this.tailContent)) {
 					const parts = extractCodeParts(this.tailContent)
 					const entry = this.newEntry(parts.language == 'mermaid' ? 'mermaid' : 'code', key)
@@ -380,12 +374,6 @@ export class UniAiMdHtmlStreamAdapter {
 					else result.push(entry)
 				}
 			}
-			if (this.pendingSource.length > 0) {
-				const entry = this.newEntry('data-text', 'uni-ai-md-source-tail')
-				entry.text = this.pendingSource
-				entry.isComplete = false
-				result.push(entry)
-			}
 			this.blocks = result
 			this.dirty = false
 		}
@@ -393,7 +381,6 @@ export class UniAiMdHtmlStreamAdapter {
 	}
 
 	reset(): void {
-		this.pendingSource = ''
 		this.entries = [] as UniAiMdHtmlRenderBlock[]
 		this.clearTail()
 		this.committedHtmlIndex = -1
@@ -405,7 +392,7 @@ export class UniAiMdHtmlStreamAdapter {
 	}
 
 	hasContent(): boolean {
-		return this.entries.length > 0 || this.tailContent.length > 0 || this.pendingSource.length > 0
+		return this.entries.length > 0 || this.tailContent.length > 0
 	}
 
 	private clearTail(): void {
@@ -557,7 +544,7 @@ export class UniAiMdHtmlStreamAdapter {
 			const svgEntryIndex = this.findSvgEntryIndex(index)
 			if (svgEntryIndex >= 0) {
 				const previousKey: string = this.entries[svgEntryIndex].key
-				this.entries[svgEntryIndex] = this.buildDataEntry(envelope, content, index, previousKey)
+				this.entries[svgEntryIndex] = this.buildDataEntry(envelope, index, previousKey)
 				this.clearTail()
 				return
 			}
@@ -566,11 +553,11 @@ export class UniAiMdHtmlStreamAdapter {
 		const existingIndex = this.findDataEntryIndex(index)
 		if (existingIndex >= 0) {
 			const previousKey: string = this.entries[existingIndex].key
-			this.entries[existingIndex] = this.buildDataEntry(envelope, content, index, previousKey)
+			this.entries[existingIndex] = this.buildDataEntry(envelope, index, previousKey)
 			this.clearTail()
 			return
 		}
-		this.entries.push(this.buildDataEntry(envelope, content, index, ''))
+		this.entries.push(this.buildDataEntry(envelope, index, ''))
 		this.clearTail()
 	}
 
@@ -584,7 +571,7 @@ export class UniAiMdHtmlStreamAdapter {
 		for (let i = entryCount - 1; i >= 0; i--) {
 			const entry = this.entries[i]
 			if (entry.blockIndex != index) continue
-			if (entry.kind == 'math' || entry.kind == 'mermaid' || entry.kind == 'data-text') return i
+			if (entry.kind == 'math' || entry.kind == 'mermaid' || entry.kind == 'render-error') return i
 		}
 		return -1
 	}
@@ -608,7 +595,7 @@ export class UniAiMdHtmlStreamAdapter {
 		return fallback
 	}
 
-	private buildDataEntry(envelope: UniAiMdDataEnvelope | null, content: string,
+	private buildDataEntry(envelope: UniAiMdDataEnvelope | null,
 		index: number, key: string): UniAiMdHtmlRenderBlock {
 		if (envelope != null && envelope.type == 'math') {
 			const entry = this.newEntry('math', key)
@@ -639,8 +626,7 @@ export class UniAiMdHtmlStreamAdapter {
 			entry.blockIndex = index
 			return entry
 		}
-		const entry = this.newEntry('data-text', key)
-		entry.text = envelope != null && envelope.source != null ? envelope.source! : content
+		const entry = this.newEntry('render-error', key)
 		entry.blockIndex = index
 		return entry
 	}

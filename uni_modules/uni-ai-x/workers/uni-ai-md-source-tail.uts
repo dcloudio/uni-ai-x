@@ -15,39 +15,8 @@ export class UniAiMdSourceTail {
 	private previewVisible: boolean = false
 	private fence: string = ''
 	private indent: number = 0
-	private pendingSource: string = ''
-	private visibleSource: string = ''
 
 	feed(chunk: string, event: UniAiMdEvent | null): UniAiMdEvent | null {
-		// #ifdef APP-ANDROID
-		return this.feedConfirmedTail(chunk, event)
-		// #endif
-		// #ifndef APP-ANDROID
-		this.pendingSource += chunk
-		const result = this.feedConfirmedTail(chunk, event)
-		// The caller feeds at newline boundaries, so a delivery covers completed lines only.
-		if (chunk.endsWith('\n') && event != null && event!.ops.length > 0) this.pendingSource = ''
-		const source = this.tail == null ? this.pendingSource : ''
-		return this.withSource(result, source)
-		// #endif
-	}
-
-	finish(event: UniAiMdEvent | null): UniAiMdEvent | null {
-		this.pendingSource = ''
-		return this.withSource(event, '')
-	}
-
-	private withSource(event: UniAiMdEvent | null, source: string): UniAiMdEvent | null {
-		if (source == this.visibleSource) return event
-		this.visibleSource = source
-		const ops = event == null ? [] as UniAiMdOp[] : event!.ops.slice()
-		const preview: UniAiMdOp = { op: 2, kind: 'source', index: -1, unchanged: false, content: source }
-		ops.push(preview)
-		const result: UniAiMdEvent = { ops: ops }
-		return result
-	}
-
-	private feedConfirmedTail(chunk: string, event: UniAiMdEvent | null): UniAiMdEvent | null {
 		const combined = this.line + chunk
 		const newline = combined.lastIndexOf('\n')
 		if (newline >= 0) {

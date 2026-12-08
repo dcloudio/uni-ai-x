@@ -53,11 +53,10 @@
 		<!-- #endif -->
 		</template>
 		<image v-else-if="part.block != null && part.block.kind == 'image'" :src="part.block.svgSource" mode="aspectFit" :style="blockImageStyle(part.block)" />
-		<text v-else-if="part.block != null && part.block.kind == 'data-text'" class="msg-root-plain-text">{{part.block.text}}</text>
+		<text v-else-if="part.kind == 'render-error'" class="msg-root-plain-text">{{tr('内容渲染失败', 'Unable to display this reply')}}</text>
 		<uni-ai-md-html v-else-if="part.block != null && part.block.kind == 'html'" :key="htmlThemeKey(part.block.html)"
 			:html="part.block.html" :is-complete="part.block.isComplete" @citation="openSource" @footnote="openFootnote" />
 		<uni-ai-md-text v-else-if="part.block != null" :block="part.block" @citation="openSource" @footnote="openFootnote" />
-		<text v-else-if="part.kind == 'plain'" class="msg-root-plain-text" flatten>{{msg.body}}</text>
 		<view v-else-if="part.kind == 'tool-status' && isToolStatusCard" class="weather-tool-card weather-tool-card-progress-card" flatten>
 			<view class="weather-tool-card-heading" flatten>
 				<loading class="weather-tool-card-spinner" :paused="loadingPaused" />

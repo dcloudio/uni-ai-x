@@ -11,6 +11,34 @@ const { MessageDisplayState, readMessageDisplay } = loadUts('uni_modules/uni-ai-
 });
 const op = (op, content, index) => ({ op, content, kind: 'html', index, unchanged: false });
 
+test('鸿蒙等待解析期间只发布解析器产出的块', () => {
+  const { UniAiMdSourceTail } = loadUts('uni_modules/uni-ai-x/workers/uni-ai-md-source-tail.uts',
+    ['UniAiMdSourceTail'], {}, ['APP', 'APP-HARMONY']);
+  const tail = new UniAiMdSourceTail();
+  assert.equal(tail.feed('**正文', null), null);
+  const paragraph = op(3, '<p><strong>正文</strong></p>', 0);
+  assert.equal(tail.feed('**\n', { ops: [paragraph] }).ops[0], paragraph);
+  assert.equal(tail.feed('| 姓', null), null);
+  assert.equal(tail.feed('名 | 城市 |\n', null), null);
+  const table = '<table><thead><tr><th>姓名</th><th>城市</th></tr></thead></table>';
+  const event = tail.feed('|---|---|\n', { ops: [op(2, table, 1)] });
+  assert.equal(event.ops.length, 1);
+  assert.equal(event.ops[0].content, table);
+});
+
+test('旧原文预览事件不会进入展示，停止后保留已经解析的 HTML', () => {
+  const adapter = new UniAiMdHtmlStreamAdapter();
+  const state = new MessageDisplayState();
+  const msg = { _id: 'stopped-markdown', body: '**正文**', rendered: false };
+  assert.equal(adapter.applyOps([{ ...op(2, '**正文', 0), kind: 'source' }]), false);
+  assert.equal(adapter.getBlocks().length, 0);
+  adapter.applyOps([op(2, '<p><strong>正文</strong></p>', 0)]);
+  const display = readMessageDisplay(state, msg, adapter.getBlocks(), true, 'light', 390);
+  assert.equal(display.blocks[0].kind, 'html');
+  assert.equal(display.blocks[0].html, '<p><strong>正文</strong></p>');
+  assert.equal(display.complete, true);
+});
+
 for (const [title, tail] of [
   ['任务复选框列表', '<ul><li>已完成任务</li><li>未完成任务</li></ul><h2>表格</h2>'],
   ['块引用', '<blockquote><p>这是一段普通的引用文本。</p></blockquote><h2>代码块</h2>'],

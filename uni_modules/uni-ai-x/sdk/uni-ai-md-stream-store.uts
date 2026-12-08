@@ -347,13 +347,6 @@ export function uniAiMdStreamSetContext(msgId: string, body: string, citationIds
 function prepareAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: boolean = false) {
 	if (entry.restored || entry.restoring) return
 	if (entry.failed) {
-		const index = entry.textBlocks.findIndex((block: MarkdownTextRenderBlock): boolean => block.key == 'render-fallback')
-		if (index >= 0) {
-			const raw = cloneBlock(entry.textBlocks[index])
-			raw.text = index > 0 ? '渲染失败，以下为完整原文：\n' + entry.body : entry.body
-			entry.textBlocks = entry.textBlocks.slice()
-			entry.textBlocks[index] = raw
-		}
 		notifyEntry(entry)
 		return
 	}
@@ -383,23 +376,19 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 	prepareAndroidPresentation(entry.workerId, wireOps, done, presentationTheme, (message: UTSJSONObject) => {
 		if (streamEntries.get(entry.messageId) != entry || entry.failed) return
 		if (message['action'] == 'error') {
-			// Stop retrying the broken worker path. Keep already delivered content,
-			// Keep special-block failures compact; source remains available on request.
+			// Preserve parsed blocks and report the failure without publishing the message body.
 			entry.failed = true
 			entry.settled = true
 			entry.textBlocks = entry.textBlocks.map((block: MarkdownTextRenderBlock): MarkdownTextRenderBlock => {
 				const fallback = cloneBlock(block)
 				if (block.kind == 'math' || block.kind == 'mermaid') fallback.kind = block.kind + '-fallback'
-				else if (block.kind == 'code' && (block.codeHighlightedText ?? '') != block.text.replace(/\r\n/g, '\n')) fallback.kind = 'data-text'
+				else if (block.kind == 'code' && (block.codeHighlightedText ?? '') != block.text.replace(/\r\n/g, '\n')) fallback.kind = 'render-error'
 				fallback.isComplete = true
 				return fallback
 			})
-			{
-				const fallbackText = entry.textBlocks.length > 0 ? '渲染失败，以下为完整原文：\n' + entry.body : entry.body
-				const raw = uniAiMdHtmlBlocksToTextBlocks([{ kind: 'data-text', key: 'render-fallback', html: '', text: fallbackText,
-					language: '', isComplete: true, columnWidths: [], rowTextWidths: [], svgSource: '', svgWidth: 0, svgHeight: 0, blockIndex: 0 }], true)
-				entry.textBlocks = entry.textBlocks.concat(raw)
-			}
+			const status = uniAiMdHtmlBlocksToTextBlocks([{ kind: 'render-error', key: 'render-fallback', html: '', text: '',
+				language: '', isComplete: true, columnWidths: [], rowTextWidths: [], svgSource: '', svgWidth: 0, svgHeight: 0, blockIndex: 0 }], true)
+			entry.textBlocks = entry.textBlocks.concat(status)
 			notifyEntry(entry)
 			return
 		}

@@ -111,7 +111,8 @@ export function readMessageDisplay(state: MessageDisplayState, msg: MsgItem,
 		// Preserve compact terminal feedback for unfinished formulae/diagrams.
 		if (finished && !block.isComplete) {
 			block = snapshot(block)
-			block.kind = block.kind == 'math' || block.kind == 'mermaid' ? block.kind + '-fallback' : 'data-text'
+			if (block.kind == 'math' || block.kind == 'mermaid') block.kind += '-fallback'
+			else if (block.kind == 'code' && (block.codeHighlightedText ?? '') != block.text.replace(/\r\n/g, '\n')) block.kind = 'render-error'
 			block.isComplete = true
 		}
 		visible.push(block)
