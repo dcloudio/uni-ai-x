@@ -26,7 +26,6 @@ import {
 	buildMarkdownHtmlBlocks
 } from '../utssdk/worker/index.uts'
 // #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
-import { UniAiMdSourceTail } from './uni-ai-md-source-tail.uts'
 // #endif
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { WorkerStreamRequest } from '../utssdk/worker/stream-request.uts'
@@ -207,7 +206,8 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 		// iOS 上跨插件的事件类型字段会变成可选，用 ! 解包后再读取 ops。
 		const ops = (event as UniAiMdEvent).ops!
 		for (let i = 0; i < ops.length; i++) {
-			this.uniAiMdPendingOps.push(ops[i])
+			const op = ops[i]
+			if (op.op != 2) this.uniAiMdPendingOps.push(op)
 		}
 	}
 
@@ -245,8 +245,6 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 		this.uniAiMdPendingOpOffset = 0
 	}
 
-	private sourceTail = new UniAiMdSourceTail()
-
 	private processUniAiMdContent(contentDelta: string): boolean {
 		if (contentDelta.length == 0) return true
 		if (this.ensureUniAiMdSession() == false) return false
@@ -259,7 +257,7 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 				const newline = contentDelta.indexOf('\n', start)
 				const end = newline < 0 ? contentDelta.length as number : newline + 1
 				const chunk = contentDelta.slice(start, end)
-				this.appendUniAiMdOps(this.sourceTail.feed(chunk, feedChunk(session, chunk)))
+				this.appendUniAiMdOps(feedChunk(session, chunk))
 				start = end
 			}
 			return true
@@ -272,7 +270,7 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 				const newline = contentDelta.indexOf('\n', start)
 				const end = newline < 0 ? contentDelta.length : newline + 1
 				const chunk = contentDelta.slice(start, end)
-				this.appendUniAiMdOps(this.sourceTail.feed(chunk, feedChunk(session, chunk) ?? null))
+				this.appendUniAiMdOps(feedChunk(session, chunk) ?? null)
 				start = end
 			}
 			return true
@@ -505,7 +503,6 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 		this.uniAiMdLanguage = null
 		this.uniAiMdDarkMode = false
 		this.uniAiMdBackground = ''
-		this.sourceTail = new UniAiMdSourceTail()
 		this.resetUniAiMdProtocol()
 		// #endif
 	}

@@ -25,20 +25,22 @@ test('Gantt native SVG absorbs the paired DATA envelope instead of rendering twi
   assert.equal(Buffer.from(blocks[0].svgSource.split(',')[1], 'base64').toString(), svg);
 });
 
-test('Mermaid DATA tail remains source until the block is committed', () => {
+test('Mermaid DATA is published after the block is committed', () => {
   const adapter = new UniAiMdHtmlStreamAdapter();
   const source = 'flowchart TD\n A-->B';
   const payload = JSON.stringify({ type: 'mermaid', source });
   adapter.applyOps([op(2, payload, 'data', 3)]);
-  assert.equal(adapter.getBlocks()[0].isComplete, false);
+  assert.equal(adapter.getBlocks().length, 0);
   adapter.applyOps([op(3, payload, 'data', 3)]);
   assert.equal(adapter.getBlocks()[0].isComplete, true);
 });
 
-test('completed math DATA tail keeps its existing completion state', () => {
+test('math DATA waits for its parser commit even when the payload already has SVG', () => {
   const adapter = new UniAiMdHtmlStreamAdapter();
   const payload = JSON.stringify({ type: 'math', status: 'complete', source: 'x', svg: '<svg width="10" height="10"></svg>' });
   adapter.applyOps([op(2, payload, 'data', 4)]);
+  assert.equal(adapter.getBlocks().length, 0);
+  adapter.applyOps([op(3, payload, 'data', 4)]);
   assert.equal(adapter.getBlocks()[0].isComplete, true);
 });
 

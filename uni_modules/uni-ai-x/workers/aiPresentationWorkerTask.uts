@@ -121,7 +121,6 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 			if (ops.length > 0) current.adapter.applyOps(ops)
 			if (payload['done'] == true) {
 				current.done = true
-				current.adapter.markComplete()
 			}
 			// Coalesce stream bursts without delaying the final flush.
 			if (current.done) {

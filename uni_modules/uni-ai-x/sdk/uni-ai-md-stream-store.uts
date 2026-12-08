@@ -591,7 +591,6 @@ export function uniAiMdStreamMarkComplete(msgId: string): void {
 	return
 	// #endif
 	// #ifndef APP-ANDROID || APP-HARMONY
-	entry!.adapter.markComplete()
 	refreshEntry(entry!, true)
 	// #endif
 }

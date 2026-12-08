@@ -198,16 +198,6 @@ function collectRows(tableHtml: string): HtmlTableRow[] {
 }
 
 // #ifdef APP-HARMONY
-export function completeMarkdownTableRows(html: string): string {
-	const rows = collectRows(html)
-	// A streaming preview starts with the header and the first complete data row.
-	if (!rows.some((row: HtmlTableRow): boolean => findOpenTag(row.html, 'td', 0) >= 0)) return ''
-	const prefix = html.slice(0, rows[rows.length - 1].end)
-	const inBody = prefix.lastIndexOf('<tbody') > prefix.lastIndexOf('</tbody>')
-	const inHeader = prefix.lastIndexOf('<thead') > prefix.lastIndexOf('</thead>')
-	return prefix + (inBody ? '</tbody>' : (inHeader ? '</thead>' : '')) + '</table>'
-}
-
 export type MarkdownTableCell = {
 	html: string
 	align: string

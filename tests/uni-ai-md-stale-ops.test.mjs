@@ -18,10 +18,9 @@ test('late append for a committed paragraph cannot replace the current list tail
 
   adapter.applyOps([op(2, 0, title), op(3, 0, title), op(2, 1, list)]);
   adapter.applyOps([op(1, 0, '<p>北京</p>\n')]);
-  assert.equal(adapter.getBlocks().map(block => block.html).join(''), title + list);
+  assert.equal(adapter.getBlocks().map(block => block.html).join(''), title);
 
   adapter.applyOps([op(3, 1, list), op(1, 2, footer)]);
-  adapter.markComplete();
   assert.equal(adapter.getBlocks().map(block => block.html).join(''), title + list + footer);
 });
 
@@ -33,7 +32,7 @@ test('reset permits a new stream to reuse block indices', () => {
   assert.equal(adapter.getBlocks().map(block => block.html).join(''), '<p>新回答</p>');
 });
 
-test('completion before the final list op does not duplicate the list', () => {
+test('a final list replaces its hidden tail without duplication', () => {
   const adapter = new UniAiMdHtmlStreamAdapter();
   const title = '<p>北京当前天气：</p>\n';
   const partial = '<ul><li>气温：9°C</li></ul>\n';
@@ -41,8 +40,7 @@ test('completion before the final list op does not duplicate the list', () => {
   const footer = '<p>夜间较凉。</p>\n';
 
   adapter.applyOps([op(3, 0, title), op(2, 1, partial)]);
-  adapter.markComplete();
-  assert.equal(adapter.getBlocks().map(block => block.html).join(''), title + partial);
+  assert.equal(adapter.getBlocks().map(block => block.html).join(''), title);
 
   adapter.applyOps([op(3, 1, list), op(1, 2, footer)]);
   assert.equal(adapter.getBlocks().map(block => block.html).join(''), title + list + footer);
@@ -51,7 +49,6 @@ test('completion before the final list op does not duplicate the list', () => {
 test('later content for a provisional paragraph replaces its early fragment', () => {
   const adapter = new UniAiMdHtmlStreamAdapter();
   adapter.applyOps([op(1, 0, '<p>北京</p>\n')]);
-  adapter.markComplete();
   adapter.applyOps([op(1, 0, '<p>北京现在天气：晴。</p>\n')]);
   assert.equal(adapter.getBlocks().map(block => block.html).join(''), '<p>北京现在天气：晴。</p>\n');
 });
