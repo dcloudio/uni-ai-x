@@ -300,16 +300,45 @@ test('large output and completion both respect the follow speed limit', () => {
     api.layout.height = 10000;
     api.startFollow();
     api.frames(100);
-    assert.ok(api.layout.top >= 1580 && api.layout.top <= 1600.01);
+    const steps = api.commands.map((top, i) => top - (api.commands[i - 1] ?? 0));
+    assert.ok(steps[0] > 0 && steps[0] < steps[1]);
+    assert.ok(steps.slice(-20).every(step => Math.abs(step - 12.8) < 0.001));
     api.message.rendered = true;
     api.setState('completed');
     api.frames(100);
-    assert.ok(api.layout.top <= 3200.01);
-    assert.ok(api.commands.every((top, i) => top - (api.commands[i - 1] ?? 0) <= 16.001));
+    assert.ok(api.layout.top <= 2560.01);
+    assert.ok(api.commands.every((top, i) => top - (api.commands[i - 1] ?? 0) <= 12.801));
     api.cancelBottomScroll();
     const count = api.commands.length;
     api.frames(100);
     assert.equal(api.commands.length, count);
+  } finally { api.cancelBottomScroll(); }
+});
+
+test('follow slows near the target and waits for small layout updates to accumulate before restarting', () => {
+  const api = controller(true, true);
+  try {
+    api.layout.height = 4000;
+    api.startFollow();
+    api.frames(500);
+    const target = 3500 - 500 / 3;
+    assert.ok(Math.abs(target - api.layout.top) <= 1);
+    const tail = api.commands.slice(-11);
+    const finalSteps = tail.slice(1).map((top, i) => top - tail[i]);
+    assert.ok(finalSteps.every(step => step > 0 && step < 2));
+    const held = api.layout.top;
+    for (const height of [4008, 4016]) {
+      api.layout.height = height;
+      api.wakeIdleBottomFollow();
+      api.frames(8);
+      assert.equal(api.layout.top, held);
+    }
+    api.layout.height = 4032;
+    api.wakeIdleBottomFollow();
+    api.frames(1);
+    assert.ok(api.layout.top > held && api.layout.top - held < 1);
+    api.frames(100);
+    assert.ok(Math.abs(target + 32 - api.layout.top) <= 1);
   } finally { api.cancelBottomScroll(); }
 });
 

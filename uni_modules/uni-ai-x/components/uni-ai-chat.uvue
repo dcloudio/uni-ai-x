@@ -729,8 +729,6 @@
 	}
 	
 	let bottomScrollVersion = 0
-	// Limit catch-up as well as final settling; a large output batch must not cause a rush.
-	const bottomFollowMaxSpeed = 1000
 	let bottomFollowEnabled = false
 	let followChatId = ''
 	// #ifdef MP-WEIXIN
@@ -747,8 +745,13 @@
 	// #endif
 	let enteredStreamingChat = false
 	// #ifndef MP-WEIXIN
+	const bottomFollowMaxSpeed = 800
+	const bottomFollowAcceleration = 2400
+	const bottomFollowSlowdownSeconds = 0.28
+	const bottomFollowRestartDistance = 24
 	let bottomFollowFrame = 0
 	let bottomFollowLastTime = 0
+	let bottomFollowSpeed = 0
 	// #endif
 	// #ifdef APP-HARMONY
 	let bottomFollowIdleTimer = 0
@@ -774,6 +777,7 @@
 		if (bottomFollowFrame != 0) cancelAnimationFrame(bottomFollowFrame)
 		bottomFollowFrame = 0
 		bottomFollowLastTime = 0
+		bottomFollowSpeed = 0
 		// #endif
 		// #ifdef APP-HARMONY
 		if (bottomFollowIdleTimer != 0) clearTimeout(bottomFollowIdleTimer)
@@ -814,11 +818,17 @@
 			const realBottom = Math.max(0, list.scrollHeight - viewportHeight)
 			const bottom = bufferedFollowTarget(realBottom, viewportHeight, timestamp)
 			const remaining = bottom - top
-			if (remaining > 0) {
-				// Follow the latest measured bottom without restarting a fixed-duration animation.
-				const easedStep = remaining <= 1 ? remaining : Math.max(1, remaining * (1 - Math.exp(-elapsed / 60)))
-				const step = Math.min(easedStep, bottomFollowMaxSpeed * elapsed / 1000)
-				scrollTop.value = Math.min(bottom, top + step)
+			const shouldAdvance = remaining > 1 &&
+				(bottomFollowSpeed > 0 || followFinalReady || remaining >= bottomFollowRestartDistance)
+			if (shouldAdvance) {
+				const seconds = elapsed / 1000
+				const targetSpeed = Math.min(bottomFollowMaxSpeed, remaining / bottomFollowSlowdownSeconds)
+				// New rows increase the target gradually; an approaching target limits speed immediately.
+				bottomFollowSpeed = Math.min(targetSpeed, bottomFollowSpeed + bottomFollowAcceleration * seconds)
+				const step = Math.min(remaining, Math.max(0.5, bottomFollowSpeed * seconds))
+				scrollTop.value = top + step
+			} else {
+				bottomFollowSpeed = 0
 			}
 			if (followFinalReady && remaining <= 1) {
 				// A lazily measured last row can still resize after the first arrival.
@@ -832,9 +842,8 @@
 				followBottomSince = 0
 			}
 			// #ifdef APP-HARMONY
-			// When already at the buffered target, avoid measuring the native
-			// list on every frame while waiting for the next streamed block.
-			if (remaining <= 1) {
+			// Pause native measurements while waiting for enough new content to move.
+			if (!shouldAdvance) {
 				bottomFollowLastTime = 0
 				bottomFollowIdleTimer = setTimeout(() => {
 					wakeIdleBottomFollow()
