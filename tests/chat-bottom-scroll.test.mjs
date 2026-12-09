@@ -30,7 +30,8 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
     viewDisposed: false, chatActiveId, scrollTop, currentScrollTop: 0,
     scrollDiagnostic() {}, SCROLL_DIAGNOSTICS_ENABLED: false,
     uniAi, displayStates: new Map([['m', display]]),
-    msgList, state, watch: (source, callback) => {
+    msgList, state, streamRowLimit: { value: 0 }, allRenderItems: { value: [] },
+    watch: (source, callback) => {
       if (source === state) stateChanged = callback;
       else userMessageChanged = callback;
     },
@@ -69,6 +70,101 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
       return userMessageChanged(id);
     } };
 }
+
+function streamingRows() {
+  const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
+  const source = full.slice(full.indexOf('\tconst chatActiveId ='), full.indexOf('\n\tconst lastMsg'))
+    .replace(/\/\/ #ifdef MP-WEIXIN\b[\s\S]*?\/\/ #endif/g, '');
+  const message = { _id: 'reply' };
+  const state = { value: 'idle' };
+  const allRenderItems = { value: [{ key: 'user', msg: { _id: 'user' } }] };
+  const uniAi = { chat: { activeId: 'chat' }, lastAiMsg: message };
+  const watchers = [];
+  const timers = new Map();
+  const heights = new Map();
+  let now = 0, timerId = 0;
+  const rows = vm.runInNewContext(stripTypeScriptTypes(source) + '\nrenderItemList', {
+    allRenderItems, state, uniAi, ref: value => ({ value }),
+    computed: getter => ({ get value() { return getter(); } }),
+    watch(getter, callback, { flush }) {
+      watchers.push({ getter, callback, flush, previous: getter() });
+    },
+    Date: { now: () => now },
+    uni: { getElementById: id => heights.has(id) ? {
+      getBoundingClientRect: () => ({ height: heights.get(id) }),
+    } : null },
+    setTimeout(callback, delay) {
+      timers.set(++timerId, { callback, at: now + delay });
+      return timerId;
+    },
+    clearTimeout: id => timers.delete(id),
+  });
+  const flush = () => {
+    for (const watcher of watchers) {
+      const current = watcher.getter();
+      if (current === watcher.previous) continue;
+      watcher.cleanup?.();
+      const previous = watcher.previous;
+      watcher.previous = current;
+      watcher.callback(current, previous, cleanup => { watcher.cleanup = cleanup; });
+    }
+  };
+  return {
+    heights,
+    keys: () => Array.from(rows.value, row => row.key),
+    setState(value) { state.value = value; flush(); },
+    switchChat() { uniAi.chat.activeId = 'other-chat'; flush(); },
+    add(...keys) {
+      allRenderItems.value.push(...keys.map(key => ({ key, id: key, msg: message, isAi: true })));
+      flush();
+    },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers].filter(([, task]) => task.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+        if (next == null) break;
+        const [id, task] = next;
+        now = task.at;
+        timers.delete(id);
+        task.callback();
+        flush();
+      }
+      now = end;
+    },
+  };
+}
+
+test('streamed table and formula wait for the preceding row height to settle, including after completion', () => {
+  const api = streamingRows();
+  api.setState('processing');
+  api.add('tasks', 'table', 'formula');
+  api.heights.set('tasks', 24);
+  api.advance(32);
+  assert.deepEqual(api.keys(), ['user', 'tasks']);
+  api.heights.set('tasks', 144);
+  api.setState('completed');
+  api.advance(32);
+  assert.deepEqual(api.keys(), ['user', 'tasks']);
+  api.advance(16);
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table']);
+  api.heights.set('table', 90);
+  api.advance(48);
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula']);
+});
+
+test('offscreen predecessors release a queued batch by its deadline and navigation cancels the wait', () => {
+  const api = streamingRows();
+  api.setState('processing');
+  api.add('tasks', 'table', 'formula', 'code');
+  api.advance(499);
+  assert.deepEqual(api.keys(), ['user', 'tasks']);
+  api.advance(1);
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code']);
+  api.add('diagram');
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code']);
+  api.switchChat();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code', 'diagram']);
+});
 
 test('sending a user message jumps to the true bottom while later output retains the reading buffer', async () => {
   const api = controller();

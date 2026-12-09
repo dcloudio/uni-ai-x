@@ -557,55 +557,102 @@
 		}
 		return items
 	})
-	// #ifdef APP-HARMONY
-	const initialHtmlRow = computed<ChatRenderItem | null>(() => {
-		if (state.value != 'processing' || enteredStreamingChat) return null
-		const replyId = uniAi.lastAiMsg?._id
-		return allRenderItems.value.find((item: ChatRenderItem): boolean =>
-			item.isAi && item.msg._id == replyId && item.parts[0]?.kind == 'html') ?? null
+	const chatActiveId = computed<string>(() => {
+		return uniAi.chat.activeId
 	})
-	const measuredInitialHtmlRowKey = ref('')
-	watch(() => initialHtmlRow.value?.key ?? '', (key: string, _previous: string, onCleanup) => {
-		const rowId = initialHtmlRow.value?.id
-		if (rowId == null) return
-		let frame = 0
-		let laidOut = false
-		const deadline = Date.now() + 500
-		const measure = () => {
-			let hasHeight = false
-			try {
-				const row = uni.getElementById(rowId)
-				hasHeight = row != null && row.getBoundingClientRect().height > 0
-			} catch (_) {
-				// The JS list item can be available before its native element is attached.
-			}
-			if ((laidOut && hasHeight) || Date.now() >= deadline) {
-				measuredInitialHtmlRowKey.value = key
-			} else {
-				laidOut = hasHeight
-				frame = requestAnimationFrame(measure)
-			}
+
+	const orderStreamRows = ref(false)
+	const releasedStreamRows = ref<Set<string>>(new Set<string>())
+	let streamLayoutDeadline = 0
+	watch(() => [chatActiveId.value, state.value], (current: string[], previous: string[]) => {
+		if (current[0] == previous[0] && current[1] == previous[1]) return
+		if (current[0] == previous[0] && current[1] == 'completed') return
+		orderStreamRows.value = current[0] == previous[0] && current[1] == 'processing'
+		releasedStreamRows.value = new Set<string>()
+		streamLayoutDeadline = 0
+	}, { flush: 'sync' })
+
+	const streamRowLimit = computed<number>(() => {
+		const items = allRenderItems.value
+		const replyId = uniAi.lastAiMsg?._id
+		if (!orderStreamRows.value || replyId == null || items[items.length - 1]?.msg._id != replyId) return items.length
+		const first = items.findIndex((item: ChatRenderItem): boolean => item.isAi && item.msg._id == replyId)
+		if (first < 0) return items.length
+		const released = releasedStreamRows.value
+		let limit = first + 1
+		for (let index = first + 1; index < items.length && items[index].msg._id == replyId; index++) {
+			if (released.has(items[index].key)) limit = index + 1
 		}
-		frame = requestAnimationFrame(measure)
-		onCleanup(() => cancelAnimationFrame(frame))
-	}, { flush: 'post' })
-	// #endif
+		return limit < items.length && items[limit].msg._id == replyId ? limit : items.length
+	})
 
 	const renderItemList = computed<ChatRenderItem[]>(() => {
 		const items = allRenderItems.value
-		// #ifdef APP-HARMONY
-		const htmlRow = initialHtmlRow.value
-		if (htmlRow != null && htmlRow.key != measuredInitialHtmlRowKey.value) {
-			// Tables can paint before the preceding native rich-text has laid out.
-			const htmlIndex = items.indexOf(htmlRow)
-			const tableIndex = items.findIndex((item: ChatRenderItem, index: number): boolean =>
-				index > htmlIndex && item.msg == htmlRow.msg && item.parts[0]?.kind == 'table')
-			if (tableIndex >= 0) return items.slice(0, tableIndex)
-		}
-		// #endif
-		return items
+		const limit = streamRowLimit.value
+		return limit < items.length ? items.slice(0, limit) : items
 	})
-	
+
+	watch((): ChatRenderItem | null => {
+		const limit = streamRowLimit.value
+		return limit < allRenderItems.value.length ? allRenderItems.value[limit - 1] : null
+	}, (row: ChatRenderItem | null, _previous: ChatRenderItem | null, onCleanup) => {
+		if (row == null) {
+			streamLayoutDeadline = 0
+			return
+		}
+		if (streamLayoutDeadline == 0) streamLayoutDeadline = Date.now() + 500
+		let timer = 0
+		let cancelled = false
+		let stableHeight = 0
+		let stableSince = 0
+		const checkHeight = (height: number) => {
+			if (cancelled) return
+			const items = allRenderItems.value
+			const limit = streamRowLimit.value
+			if (limit >= items.length || items[limit - 1] != row) return
+			const now = Date.now()
+			if (now >= streamLayoutDeadline) {
+				// Recycled off-screen rows may never be measurable. Bound the whole batch.
+				for (let index = limit; index < items.length && items[index].msg._id == row.msg._id; index++) {
+					releasedStreamRows.value.add(items[index].key)
+				}
+			} else if (height > 0 && stableHeight > 0 && Math.abs(height - stableHeight) <= 0.5 && now - stableSince >= 32) {
+				releasedStreamRows.value.add(items[limit].key)
+			} else {
+				if (height <= 0 || stableHeight <= 0 || Math.abs(height - stableHeight) > 0.5) {
+					stableHeight = height
+					stableSince = now
+				}
+				timer = setTimeout(measure, 16)
+			}
+		}
+		function measure() {
+			// #ifdef MP-WEIXIN
+			const query = uni.createSelectorQuery().in(chatInstance)
+			query.select('#' + row!.id).boundingClientRect()
+			query.exec((result) => {
+				checkHeight((result[0] as NodeInfo | null)?.height ?? 0)
+			})
+			// #endif
+			// #ifndef MP-WEIXIN
+			let height = 0
+			try {
+				height = uni.getElementById(row!.id)?.getBoundingClientRect().height ?? 0
+			} catch (_) {
+				// A recycled native row can be temporarily detached.
+			}
+			checkHeight(height)
+			// #endif
+		}
+		timer = setTimeout(measure, 16)
+		const deadlineTimer = setTimeout(() => checkHeight(0), Math.max(0, streamLayoutDeadline - Date.now()))
+		onCleanup(() => {
+			cancelled = true
+			clearTimeout(timer)
+			clearTimeout(deadlineTimer)
+		})
+	}, { flush: 'post' })
+
 	const lastMsg = computed<MsgItem | null>(() => {
 		return uniAi.lastAiMsg
 	})
@@ -652,9 +699,6 @@
 	})
 	// #endif
 	
-	const chatActiveId = computed<string>(() => {
-		return uniAi.chat.activeId
-	})
 	const initialPositioning = ref(true)
 	let initializedScrollChatId = ''
 	watch(renderItemList, (items: ChatRenderItem[]) => {
@@ -741,6 +785,7 @@
 		const msg = uniAi.lastAiMsg
 		const finished = state.value == 'completed' && msg != null && msg.rendered == true
 			&& displayStates.get(msg!._id)?.final != null && !hasMessageRenderTasks(msg!._id)
+			&& streamRowLimit.value == allRenderItems.value.length
 		if (!finished || Math.abs(bottom - followStableHeight) > 1) {
 			followStableHeight = bottom
 			followStableSince = timestamp
@@ -901,7 +946,7 @@
 			// #endif
 			// #ifdef MP-WEIXIN
 			if (!forceBottom && bottomFollowEnabled && remaining <= 1 && state.value == 'completed'
-				&& targetMessage != null && targetMessage!.rendered == true
+				&& targetMessage != null && targetMessage!.rendered == true && streamRowLimit.value == allRenderItems.value.length
 				&& displayStates.get(targetMessage!._id)?.final != null && !hasMessageRenderTasks(targetMessage!._id)) {
 				cancelBottomScroll()
 				followChatId = ''
@@ -911,7 +956,8 @@
 			// Finish a completed reply's pending presentation, but never follow new output.
 			if ((uniAi.lastAiMsg?._id ?? '') != (targetMessage?._id ?? '')) break
 			if ((targetMessage?.body ?? '') != targetBody && (!forceBottom || positioned)) break
-			const presentationPending = waitForPreparedReply && targetMessage != null && displayStates.get(targetMessage!._id)?.final == null
+			const presentationPending = waitForPreparedReply && targetMessage != null &&
+				(displayStates.get(targetMessage!._id)?.final == null || streamRowLimit.value < allRenderItems.value.length)
 			bottomChecks = remaining <= 1 && !presentationPending ? bottomChecks + 1 : 0
 			if (bottomChecks >= 2) break
 			if (remaining > 1) {
