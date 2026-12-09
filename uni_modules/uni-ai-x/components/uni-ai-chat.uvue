@@ -81,10 +81,12 @@
 	import {
 		uniAiMdStreamApplyRebuild,
 		uniAiMdStreamGetRevision,
-		uniAiMdPresentationRevision,
 		uniAiMdStreamGetBlocks,
 		uniAiMdStreamIsSettled
 	} from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
+	// #ifndef APP-HARMONY
+	import { uniAiMdPresentationRevision } from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
+	// #endif
 	import { setAiWorkerRebuildListener } from '@/uni_modules/uni-ai-x'
 	import type { AiWorkerRebuildResult } from '@/uni_modules/uni-ai-x'
 	import { parseAiWorkerOps } from '@/uni_modules/uni-ai-x/sdk/worker-ops.uts'
@@ -263,7 +265,7 @@
 		return readMessagePresentation(msg._id)
 		// #endif
 		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
-		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		// #ifndef APP-HARMONY
 		uniAiMdPresentationRevision.value
 		// #endif
 		const revision = msg.uniAiMdRevision ?? 0

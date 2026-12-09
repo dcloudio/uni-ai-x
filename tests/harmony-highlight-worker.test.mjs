@@ -135,23 +135,58 @@ test('Harmony worker reads grammar through native filesystem without main-thread
   assert.ok(reads.every(path => path.startsWith('/sandbox/grammar/')));
 });
 
-test('Harmony page consumes worker HTML patches without invoking its highlighter', async () => {
+test('Harmony publishes consecutive worker HTML patches together on the next frame', async () => {
   let response;
+  let resourceReady;
+  const frames = new Map();
+  let frameId = 0;
   const api = loadUts('uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts',
-    ['uniAiMdStreamApply', 'uniAiMdStreamGetBlocks', 'uniAiMdStreamGetRevision'], {
+    ['uniAiMdStreamApply', 'uniAiMdStreamGetBlocks', 'uniAiMdStreamGetRevision',
+      'uniAiMdStreamMarkComplete', 'uniAiMdStreamIsSettled'], {
       ref: value => ({ value }), reactive: value => value, UniAiMdHtmlStreamAdapter: class {},
       prepareAndroidPresentation: (_id, _ops, _done, _theme, listener) => { response = listener; },
       prepareCodeBlocks: () => { throw new Error('Highlighter ran on the page'); },
-      prepareNativeInlineMathBlocks() {}, prepareNativeMermaidBlocks() {},
+      uniAiMdHtmlBlocksToTextBlocks: blocks => blocks,
+      prepareNativeInlineMathBlocks() {},
+      prepareNativeMermaidBlocks(_blocks, _theme, changed) { resourceReady = changed; },
+      requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId; },
+      cancelAnimationFrame: id => frames.delete(id),
     }, flags);
   api.uniAiMdStreamApply('m', [{ op: 3, content: 'source', kind: 'code', index: 0 }]);
   await turn();
-  const send = (html, prefix) => response({ action: 'blocks', length: 1, settled: false,
+  const send = (html, prefix) => response({ action: 'blocks', length: 1, settled: true, body: '',
+    theme: 'light', windowWidth: 360,
     changes: [{ index: 0, block: { kind: 'code', key: 'c', codeHtml: html, codeHtmlPrefix: prefix,
-      text: 'source', svgSource: '' } }] });
+      text: 'source', svgSource: '', columnWidths: [], rowTextWidths: [] } }] });
   send('<pre>first</pre>', 0); await turn();
-  const revision = api.uniAiMdStreamGetRevision('m');
   send('<pre>second</pre>', '<pre>first</pre>'.length); await turn();
+  resourceReady();
+  assert.equal(frames.size, 1);
+  assert.equal(api.uniAiMdStreamGetRevision('m'), 0);
+  assert.equal(api.uniAiMdStreamGetBlocks('m').length, 0);
+  const callback = [...frames.values()][0];
+  frames.clear();
+  callback();
   assert.equal(api.uniAiMdStreamGetBlocks('m')[0].codeHtml, '<pre>first</pre><pre>second</pre>');
-  assert.ok(api.uniAiMdStreamGetRevision('m') > revision);
+  assert.equal(api.uniAiMdStreamGetRevision('m'), 1);
+
+  send('<pre>third</pre>', 0);
+  assert.equal(frames.size, 1);
+  api.uniAiMdStreamMarkComplete('m');
+  await turn();
+  send('<pre>complete</pre>', '<pre>third</pre>'.length);
+  await turn();
+  assert.equal(frames.size, 0);
+  assert.equal(api.uniAiMdStreamGetBlocks('m')[0].codeHtml, '<pre>third</pre><pre>complete</pre>');
+  assert.equal(api.uniAiMdStreamIsSettled('m'), true);
+
+  api.uniAiMdStreamApply('second', [{ op: 3, content: 'source', kind: 'code', index: 0 }]);
+  await turn();
+  send('<pre>before error</pre>', 0);
+  assert.equal(frames.size, 1);
+  response({ action: 'error' });
+  assert.equal(frames.size, 0);
+  const failed = api.uniAiMdStreamGetBlocks('second');
+  assert.equal(failed[0].codeHtml, '<pre>before error</pre>');
+  assert.equal(failed[1].kind, 'render-error');
 });

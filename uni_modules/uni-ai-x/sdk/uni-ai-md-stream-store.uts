@@ -47,6 +47,11 @@ type UniAiMdStreamEntry = {
 	presentationRevision: number
 	adapter: UniAiMdHtmlStreamAdapter
 	textBlocks: MarkdownTextRenderBlock[]
+	// #ifdef APP-HARMONY
+	workerBlocks: MarkdownTextRenderBlock[]
+	publishFrame: number
+	pendingPresentation: { blocks: MarkdownTextRenderBlock[], version: number } | null
+	// #endif
 	body: string
 	citationIds: number[]
 	pendingOps: AiWorkerOp[]
@@ -101,6 +106,11 @@ function entryFor(msgId: string): UniAiMdStreamEntry {
 		presentationRevision: 0,
 		adapter: new UniAiMdHtmlStreamAdapter(),
 		textBlocks: emptyBlocks(),
+		// #ifdef APP-HARMONY
+		workerBlocks: emptyBlocks(),
+		publishFrame: 0,
+		pendingPresentation: null,
+		// #endif
 		body: '',
 		citationIds: [],
 		pendingOps: [],
@@ -292,6 +302,12 @@ function prepareStreamSvgFiles(blocks: MarkdownTextRenderBlock[], done: () => vo
 	scanning = false
 	complete()
 }
+
+function cancelHarmonyPublication(entry: UniAiMdStreamEntry): void {
+	if (entry.publishFrame != 0) cancelAnimationFrame(entry.publishFrame)
+	entry.publishFrame = 0
+	entry.pendingPresentation = null
+}
 // #endif
 
 function finishRefreshEntry(entry: UniAiMdStreamEntry, prepared: MarkdownTextRenderBlock[], isCurrent: () => boolean) {
@@ -377,6 +393,11 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		if (streamEntries.get(entry.messageId) != entry || entry.failed) return
 		if (message['action'] == 'error') {
 			// Preserve parsed blocks and report the failure without publishing the message body.
+			// #ifdef APP-HARMONY
+			const pending = entry.pendingPresentation
+			cancelHarmonyPublication(entry)
+			if (pending != null) entry.textBlocks = pending.blocks
+			// #endif
 			entry.failed = true
 			entry.settled = true
 			entry.textBlocks = entry.textBlocks.map((block: MarkdownTextRenderBlock): MarkdownTextRenderBlock => {
@@ -392,7 +413,12 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			notifyEntry(entry)
 			return
 		}
+		// #ifdef APP-HARMONY
+		const blocks = entry.workerBlocks.slice(0, message['length'] as number)
+		// #endif
+		// #ifndef APP-HARMONY
 		const blocks = entry.textBlocks.slice(0, message['length'] as number)
+		// #endif
 		const deltas = message['changes'] as UTSJSONObject[]
 		// #ifdef APP-ANDROID
 		const changed: MarkdownTextRenderBlock[] = []
@@ -424,26 +450,44 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
 		// #ifdef APP-HARMONY
 		const responseVersion = entry.preparationVersion
-		// Keep the raw delta base current while retrying any failed SVG writes.
-		entry.textBlocks = blocks
-		const prepared = blocks
+		// Advance the worker's patch base even while the view is waiting for a frame.
+		entry.workerBlocks = blocks
 		prepareStreamSvgFiles(unpreparedSvg, () => {
 			if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-			entry.textBlocks = prepared
 			let publishQueued = false
+			const publish = () => {
+				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+				entry.textBlocks = blocks.slice()
+				notifyEntry(entry)
+			}
 			const publishHarmony = () => {
 				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+				if (!entry.done) {
+					entry.pendingPresentation = { blocks: blocks, version: responseVersion }
+					if (entry.publishFrame == 0) {
+						entry.publishFrame = requestAnimationFrame(() => {
+							const pending = entry.pendingPresentation
+							entry.publishFrame = 0
+							entry.pendingPresentation = null
+							if (pending == null || streamEntries.get(entry.messageId) != entry ||
+								entry.preparationVersion != pending.version) return
+							entry.textBlocks = pending.blocks.slice()
+							notifyEntry(entry)
+						})
+					}
+					return
+				}
+				// Completion also drives persistence and must work without a UI frame.
+				cancelHarmonyPublication(entry)
 				if (publishQueued) return
 				publishQueued = true
 				Promise.resolve().then(() => {
 					publishQueued = false
-					if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
-					entry.textBlocks = prepared.slice()
-					notifyEntry(entry)
+					publish()
 				})
 			}
 			prepareNativeInlineMathBlocks(entry.messageId, unpreparedSvg, presentationTheme, publishHarmony)
-			prepareNativeMermaidBlocks(prepared, presentationTheme, publishHarmony, entry.messageId)
+			prepareNativeMermaidBlocks(blocks, presentationTheme, publishHarmony, entry.messageId)
 			publishHarmony()
 		})
 		return
@@ -489,6 +533,10 @@ export function uniAiMdStreamSetTheme(theme: string) {
 }
 
 function rebuildRestoredEntry(entry: UniAiMdStreamEntry) {
+	// #ifdef APP-HARMONY
+	cancelHarmonyPublication(entry)
+	entry.workerBlocks = emptyBlocks()
+	// #endif
 	// #ifdef APP-ANDROID || APP-HARMONY
 	releaseAndroidPresentation(entry.workerId)
 	entry.workerId = entry.messageId + ':' + (++workerSequence).toString()
@@ -671,6 +719,9 @@ export function uniAiMdStreamRelease(msgId: string): void {
 	settledMessages.delete(msgId)
 	const entry = streamEntries.get(msgId)
 	if (entry != null && entry.saveRetryTimer != 0) clearTimeout(entry.saveRetryTimer)
+	// #ifdef APP-HARMONY
+	if (entry != null) cancelHarmonyPublication(entry)
+	// #endif
 	// #ifdef APP-ANDROID || APP-HARMONY
 	if (entry != null) releaseAndroidPresentation(entry.workerId)
 	// #endif
