@@ -3,21 +3,7 @@
 		<scroll-view class="uni-ai-msg-html-table-scroll"
 			direction="horizontal" :show-scrollbar="true" :style="props.presentation.scrollStyle"
 			>
-			<!-- #ifdef APP-HARMONY -->
-			<view v-if="tableRows != null" class="table-rows" :style="'width:' + tableWidth + 'px;'">
-				<view v-for="(row, rowIndex) in tableRows.rows" :key="rowIndex" class="table-row" :style="'height:' + row.height + 'px;'">
-					<view v-for="(cell, columnIndex) in row.cells" :key="columnIndex"
-						:style="tableCellStyle(cell, columnIndex, row.height, columnIndex == row.cells.length - 1)" class="table-cell">
-						<text v-if="cell.html.indexOf('<') < 0 && cell.align != 'left'" class="table-cell-text"
-							:style="tableCellTextStyle(cell)" :user-select="true">{{ decodeHtmlText(cell.html) }}</text>
-						<rich-text v-else class="table-cell-text"
-							:nodes="tableCellNodes(cell)" :disable-split-screen-render="true" mode="native"
-							:user-select="true" @itemclick="onItemClick" />
-					</view>
-				</view>
-			</view>
-			<!-- #endif -->
-			<rich-text v-if="useNativeTable" :disable-split-screen-render="true" class="uni-ai-msg-html-table-content" :user-select="true" :style="richTextStyle"
+			<rich-text :disable-split-screen-render="true" class="uni-ai-msg-html-table-content" :user-select="true" :style="richTextStyle"
 				:nodes="props.presentation.html" mode="native" @itemclick="onItemClick"></rich-text>
 		</scroll-view>
 	</view>
@@ -27,10 +13,6 @@
 	import { TablePresentation } from '@/uni_modules/uni-ai-x/sdk/table-presentation.uts'
 	import { openWebLink } from '@/uni_modules/uni-ai-x/sdk/open-web-link.uts'
 	import { citationNumber } from '@/uni_modules/uni-ai-x/sdk/search-citations.uts'
-	// #ifdef APP-HARMONY
-	import { uiTheme } from '@/uni_modules/uni-ai-x/sdk'
-	import { MarkdownTableCell, decodeHtmlText, markdownTableRows, markdownTableThemeColors, markdownTableContentWidth } from '@/uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts'
-	// #endif
 	const emit = defineEmits<{ 'citation': [id: number], 'footnote': [href: string] }>()
 
 	type UniAiMsgHtmlTableProps = {
@@ -38,40 +20,6 @@
 	}
 
 	const props = defineProps<UniAiMsgHtmlTableProps>()
-
-	// #ifdef APP-HARMONY
-	const tableRows = computed(() => markdownTableRows(props.presentation.html))
-	const tableWidth = computed(() => markdownTableContentWidth(tableRows.value?.widths ?? [] as number[]))
-	const colors = computed(() => markdownTableThemeColors(uiTheme.value))
-
-	function tableCellStyle(cell: MarkdownTableCell, columnIndex: number, height: number, last: boolean): string {
-		const palette = colors.value
-		const width = tableRows.value?.widths[columnIndex] ?? 0
-		return 'width:' + width + 'px;height:' + height + 'px;border-color:' + palette.border +
-			';border-right-width:' + (last ? '0' : '1') + 'px;' +
-			'background-color:' + (cell.heading ? palette.headerBackground : palette.background) + ';'
-	}
-
-	function tableCellNodes(cell: MarkdownTableCell): string {
-		const content = cell.heading ? '<strong>' + cell.html + '</strong>' : cell.html
-		return '<div style="color:' + colors.value.text +
-			';font-size:14px;line-height:22px;white-space:nowrap;">' + content + '</div>'
-	}
-
-	function tableCellTextStyle(cell: MarkdownTableCell): string {
-		return 'text-align:' + cell.align + ';color:' + colors.value.text +
-			';font-weight:' + (cell.heading ? '700' : '400') + ';'
-	}
-	// #endif
-
-	const useNativeTable = computed((): boolean => {
-		// #ifdef APP-HARMONY
-		return tableRows.value == null
-		// #endif
-		// #ifndef APP-HARMONY
-		return true
-		// #endif
-	})
 
 	// iOS 原生 rich-text 的 Metal 纹理宽 = 逻辑宽 × pixelRatio，超过 8192 像素会 abort；
 	// 给超宽表格加 max-width 上限，避免绘制脚本把纹理顶爆而闪退。
@@ -120,39 +68,8 @@
 	.uni-ai-msg-html-table-content {
 		align-self: flex-start;
 		flex-shrink: 0;
-		/* #ifdef WEB || MP-WEIXIN */
+		/* #ifdef WEB || MP-WEIXIN || APP-HARMONY */
 		min-width: 100%;
 		/* #endif */
 	}
-
-	/* #ifdef APP-HARMONY */
-	.table-rows {
-		align-self: flex-start;
-		flex-shrink: 0;
-		min-width: 100%;
-	}
-
-	.table-row {
-		flex-direction: row;
-		flex-shrink: 0;
-		width: 100%;
-	}
-
-	.table-cell {
-		padding: 6px 8px;
-		border-style: solid;
-		border-top-width: 0;
-		border-left-width: 0;
-		border-bottom-width: 1px;
-		box-sizing: border-box;
-		flex-grow: 1;
-		flex-shrink: 0;
-	}
-
-	.table-cell-text {
-		width: 100%;
-		font-size: 14px;
-		line-height: 22px;
-	}
-	/* #endif */
 </style>
