@@ -197,60 +197,6 @@ function collectRows(tableHtml: string): HtmlTableRow[] {
 	return rows
 }
 
-// #ifdef APP-HARMONY
-export type MarkdownTableCell = {
-	html: string
-	align: string
-	heading: boolean
-}
-
-export type MarkdownTableRow = {
-	height: number
-	cells: MarkdownTableCell[]
-}
-
-export type MarkdownTableRows = {
-	rows: MarkdownTableRow[]
-	widths: number[]
-}
-
-export function markdownTableRows(html: string): MarkdownTableRows | null {
-	// Complex HTML tables still need the native table layout.
-	if (/<t[dh]\b[^>]*\b(?:rowspan|colspan)\s*=|<col(?:group)?\b|<caption\b/i.test(html)) return null
-	const source = collectRows(html)
-	const rows: MarkdownTableRow[] = []
-	const widths: number[] = []
-	for (const row of source) {
-		const cells: MarkdownTableCell[] = []
-		let cursor = 0
-		while (cursor < row.html.length) {
-			const cell = findNextCellTag(row.html, cursor)
-			if (cell == null) break
-			const start = row.html.indexOf('>', cell.start)
-			const close = '</' + cell.tag + '>'
-			const end = row.html.indexOf(close, start + 1)
-			if (start < 0 || end < 0) return null
-			const content = row.html.slice(start + 1, end)
-			const align = tagAttribute(row.html.slice(cell.start, start + 1), 'align')
-			const index = cells.length
-			const width = Math.ceil(cellTextWidth(content, TABLE_FONT_SIZE)) + TABLE_CELL_HORIZONTAL_PADDING + 2
-			if (index == widths.length) widths.push(0)
-			widths[index] = Math.max(widths[index], width)
-			cells.push({
-				html: content,
-				align: align == 'center' || align == 'right' || align == 'left' ? align : (cell.tag == 'th' ? 'center' : 'left'),
-				heading: cell.tag == 'th'
-			} as MarkdownTableCell)
-			cursor = end + close.length
-		}
-		if (cells.length == 0) return null
-		rows.push({ height: markdownTableNaturalHeight(row.html), cells: cells } as MarkdownTableRow)
-	}
-	if (rows.some((row: MarkdownTableRow): boolean => row.cells.length != widths.length)) return null
-	return { rows: rows, widths: widths } as MarkdownTableRows
-}
-// #endif
-
 function naturalColumnWidths(rows: HtmlTableRow[]): number[] {
 	let columnCount = 0
 	const rowCount = rows.length as number
@@ -1046,12 +992,6 @@ export function resolveMarkdownTableColumnWidths(naturalWidths: number[], minimu
 		}
 	}
 	return widths
-}
-
-export function markdownTableContentWidth(columnWidths: number[]): number {
-	let width = 0
-	for (let index = 0; index < columnWidths.length; index++) width += columnWidths[index]
-	return Math.max(1, Math.ceil(width))
 }
 
 export function markdownTableContentHeight(rowTextWidths: number[][], columnWidths: number[]): number {
