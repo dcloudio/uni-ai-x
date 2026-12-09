@@ -37,7 +37,7 @@ test('Harmony presentation localizes repeated formula SVGs and preserves failed 
   assert.equal(block.mermaidImageSource, failed);
 });
 
-function setup() {
+function setup(timers = { clearTimeout, setTimeout }) {
   const requests = [], messages = [], releases = [], roots = [];
   const rich = loadUts('uni_modules/uni-ai-x/utssdk/worker/markdown-rich-text.uts', ['markdownCodeTokenToRichTextNodes']);
   const code = loadUts('uni_modules/uni-ai-x/utssdk/worker/code-presentation.uts', ['prepareCodeBlocks', 'buildCodeHtmlPatch'], {
@@ -55,16 +55,52 @@ function setup() {
   const closed = new Promise(resolve => { close = resolve; });
   const { AiPresentationWorkerTask } = loadUts('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts', ['AiPresentationWorkerTask'], {
     WorkerTaskImpl, UniAiMdHtmlStreamAdapter, ...code, nativeRenderBlock: block => ({ ...block }),
-    clearTimeout, setTimeout, releaseCodeHighlightSessions: id => releases.push(id),
+    ...timers, releaseCodeHighlightSessions: id => releases.push(id),
     closeCodeHighlightWorker: () => closed, setCodeHighlightGrammarRoot: root => roots.push(root),
   }, flags);
   const worker = new AiPresentationWorkerTask();
-  const prepare = (id, text) => worker.onMessage({ action: 'prepare', id, theme: 'light', grammarRoot: '/sandbox/grammar',
-    done: true, ops: [{ op: 3, content: text, kind: 'code', index: 0, unchanged: false }] });
+  const prepare = (id, text, done = true) => worker.onMessage({ action: 'prepare', id, theme: 'light', grammarRoot: '/sandbox/grammar',
+    done, ops: [{ op: 3, content: text, kind: 'code', index: 0, unchanged: false }] });
   const finish = request => request.callback({ language: 'js', error: null,
     lines: request.text.split('\n').map(text => [{ text, className: 'keyword' }]) });
   return { worker, prepare, finish, requests, messages, releases, roots, close };
 }
+
+test('presentation groups later updates and flushes pending content immediately on completion', () => {
+  const pending = new Map();
+  let nextTimer = 0;
+  const api = setup({
+    setTimeout(callback, delay) {
+      pending.set(++nextTimer, { callback, delay });
+      return nextTimer;
+    },
+    clearTimeout(id) { pending.delete(id); },
+  });
+  const flushTimer = delay => {
+    assert.equal(pending.size, 1);
+    const [id, timer] = [...pending][0];
+    assert.equal(timer.delay, delay);
+    pending.delete(id);
+    timer.callback();
+  };
+
+  api.prepare('m', 'const first = 1;', false);
+  flushTimer(64);
+  assert.equal(api.requests.at(-1).text, 'const first = 1;');
+
+  const firstCount = api.requests.length;
+  api.prepare('m', 'const second = 2;', false);
+  api.prepare('m', 'const third = 3;', false);
+  assert.equal(api.requests.length, firstCount);
+  flushTimer(288);
+  assert.equal(api.requests.length, firstCount + 1);
+  assert.equal(api.requests.at(-1).text, 'const third = 3;');
+
+  api.prepare('m', 'const pending = 4;', false);
+  api.prepare('m', 'const final = 5;');
+  assert.equal(pending.size, 0);
+  assert.equal(api.requests.at(-1).text, 'const final = 5;');
+});
 
 test('Harmony worker publishes source then highlighted HTML and settles after highlighting', () => {
   const api = setup();

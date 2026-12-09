@@ -14,6 +14,9 @@ import { markdownFootnotes, linkMarkdownFootnotes, linkSearchCitations } from '.
 import { prepareMathSourceLayout } from '../utssdk/worker/math-layout.uts'
 import { prepareUniAiMdHtml } from '../utssdk/worker/markdown-html.uts'
 
+const FIRST_PRESENTATION_DELAY = 64
+const STREAM_PRESENTATION_INTERVAL = 288
+
 class PresentationEntry {
 	// Merge adjacent ordinary HTML so headings, paragraphs and lists share one RichText.
 	// Harmony must preserve its existing HTML block boundaries and tail semantics.
@@ -128,10 +131,11 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				current.timer = 0
 				this.prepare(id, current)
 			} else if (current.timer == 0) {
+				const delay = current.version == 0 ? FIRST_PRESENTATION_DELAY : STREAM_PRESENTATION_INTERVAL
 				current.timer = setTimeout(() => {
 					current.timer = 0
 					try { this.prepare(id, current) } catch (error) { this.fail(id, error) }
-				}, 64)
+				}, delay)
 			}
 		} catch (error) { this.fail(id, error) }
 	}
