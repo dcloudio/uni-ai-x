@@ -138,6 +138,15 @@ export class CreateHighLighter {
 		return rows!
 	}
 
+	// The presentation Worker owns its highlighter and runs both calls on its own thread.
+	tokenizeLinesOnWorker(sessionId: string, langId: string, lines: string[], reset: boolean): ILineTokens[] | null {
+		return this.tokenizeSession(sessionId, langId, lines, reset)
+	}
+
+	releaseSessionOnWorker(sessionId: string): void {
+		this.destroySession(sessionId)
+	}
+
 	// Serialize on the tokenizer queue so nested native objects stay inside UTS.
 	async tokenizeLinesJson(sessionId: string, langId: string, lines: string[], reset: boolean): Promise<string> {
 		const source = lines.slice()

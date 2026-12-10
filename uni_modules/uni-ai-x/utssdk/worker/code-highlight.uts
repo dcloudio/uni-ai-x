@@ -98,13 +98,13 @@ const sessionDisposals = new Map<string, Promise<void>>()
 function disposeHighlightSession(session: CodeHighlightSession) {
 	session.released = true
 	// #ifdef APP-IOS
-	const disposal = session.tail.then((): void => { uniCodeHighlighter?.releaseSession(session.id) })
+	uniCodeHighlighter?.releaseSessionOnWorker(session.id)
 	// #endif
 	// #ifndef APP-IOS
 	const disposal = session.tail.then(async () => { await uniCodeHighlighter?.releaseSession(session.id) })
-	// #endif
 	sessionDisposals.set(session.id, disposal)
 	disposal.then(() => { sessionDisposals.delete(session.id) })
+	// #endif
 }
 
 export async function closeCodeHighlightWorker(): Promise<void> {
@@ -184,9 +184,46 @@ function parseIncrementalCode(callback: ParseCodeTextCallBack, messageId: string
 	highlightSessions.delete(key)
 	highlightSessions.set(key, session)
 	const active = session
+	// #ifdef APP-IOS
+	// Stay on the presentation Worker for both tokenization and result publication.
+	initUniCodeHighlighter((): void => {
+		const sourceLines = source.split('\n')
+		const start = incrementalStart(active, sourceLines)
+		const added = sourceLines.slice(start)
+		const parsed = added.length > 0
+			? uniCodeHighlighter!.tokenizeLinesOnWorker(active.id, language, added, start == 0) ?? [] as ILineTokens[]
+			: [] as ILineTokens[]
+		if (parsed.length != added.length) {
+			active.source = []
+			active.lines = []
+			callback({ lines: [], language, error: '代码增量高亮失败' })
+			return
+		}
+		callback({ lines: updateSessionLines(active, sourceLines, start, parsed), language, error: null })
+	}, (message: string): void => { callback({ lines: [], language, error: message }) })
+	// #endif
+	// #ifndef APP-IOS
 	active.tail = active.tail.then((): Promise<void> => tokenizeSessionUpdate(active, callback, source, language))
+	// #endif
 }
 
+function incrementalStart(active: CodeHighlightSession, sourceLines: string[]): number {
+	if (sourceLines.length < active.source.length) return 0
+	for (let i = 0; i < active.source.length; i++) {
+		if (active.source[i] != sourceLines[i]) return 0
+	}
+	return Number(active.source.length)
+}
+
+function updateSessionLines(active: CodeHighlightSession, sourceLines: string[], start: number, parsed: ILineTokens[]): MarkdownToken[][] {
+	const lines = active.lines.slice(0, start)
+	for (let i = 0; i < parsed.length; i++) lines.push(tokensForLine(sourceLines[start + i], parsed[i]))
+	active.source = sourceLines
+	active.lines = lines
+	return lines
+}
+
+// #ifndef APP-IOS
 async function tokenizeSessionUpdate(active: CodeHighlightSession, callback: ParseCodeTextCallBack,
 	source: string, language: string): Promise<void> {
 	if (active.released) {
@@ -196,25 +233,18 @@ async function tokenizeSessionUpdate(active: CodeHighlightSession, callback: Par
 	try {
 		await new Promise<void>((resolve, reject): void => initUniCodeHighlighter((): void => { resolve() }, (message: string): void => { reject(new Error(message)) }))
 		const sourceLines = source.split('\n')
-		let appendOnly = sourceLines.length >= active.source.length
-		for (let i = 0; appendOnly && i < active.source.length; i++) {
-			if (active.source[i] != sourceLines[i]) appendOnly = false
-		}
-		const start = appendOnly ? active.source.length : 0
+		const start = incrementalStart(active, sourceLines)
 		const added = sourceLines.slice(start)
 		const parsed = added.length > 0 ? await uniCodeHighlighter!.tokenizeLines(active.id, language, added, start == 0) : [] as ILineTokens[]
 		if (parsed.length != added.length) throw new Error('代码高亮返回行数不一致')
-		const lines = appendOnly ? active.lines.slice() : [] as MarkdownToken[][]
-		for (let i = 0; i < added.length; i++) lines.push(tokensForLine(added[i], parsed[i]))
-		active.source = sourceLines
-		active.lines = lines
-		callback({ lines, language, error: null })
+		callback({ lines: updateSessionLines(active, sourceLines, start, parsed), language, error: null })
 	} catch (error) {
 		active.source = []
 		active.lines = []
 		callback({ lines: [], language, error: '代码增量高亮失败' })
 	}
 }
+// #endif
 
 function removeCodeCache(key: string) {
 	const previous = completedCodeCache.get(key)

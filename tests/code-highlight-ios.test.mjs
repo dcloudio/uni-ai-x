@@ -12,6 +12,27 @@ const page = loadUts('uni_modules/uni-ai-x/sdk/parseCode-textmate.uts', ['tokens
 const rich = loadUts('uni_modules/uni-ai-x/utssdk/worker/markdown-rich-text.uts', ['markdownCodeTokenToRichTextNodes']);
 const iosPage = loadUts('uni_modules/uni-ai-x/sdk/parseCode-textmate.uts', ['decodeIosCodeTokens'], { MarkdownToken: {} }, ['APP', 'APP-IOS']);
 
+test('iOS presentation Worker finishes incremental highlights without waiting for a host queue', () => {
+  const lifecycle = [];
+  const { CreateHighLighter } = setup(
+    () => [{ start: 0, end: 5, token: 'storage.type.js' }], lifecycle);
+  const api = loadUts('uni_modules/uni-ai-x/utssdk/worker/code-highlight.uts',
+    ['requestCachedCodeText', 'releaseCodeHighlightSessions'], {
+      CreateHighLighter,
+      uni: { getFileSystemManager: () => ({ readFileSync: () => '{}' }) },
+    }, ['APP', 'APP-IOS']);
+  const results = [];
+  const receive = result => results.push(result);
+  api.requestCachedCodeText(receive, 'message', 'code', 'const x = 1', 'js');
+  api.requestCachedCodeText(receive, 'message', 'code', 'const x = 1\nconst y = 2', 'js');
+  assert.equal(results.length, 2);
+  assert.equal(results[1].error, null);
+  assert.equal(results[1].lines[1][0].className, 'storage');
+  assert.deepEqual(lifecycle.map(([action]) => action), ['create']);
+  api.releaseCodeHighlightSessions('message');
+  assert.deepEqual(lifecycle.map(([action]) => action), ['create', 'destroy']);
+});
+
 function setup(nativeTokens = () => [], lifecycle = []) {
   class ScopeparserBridge {
     addGrammar() {
