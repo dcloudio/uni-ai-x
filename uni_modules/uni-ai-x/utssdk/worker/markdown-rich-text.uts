@@ -57,13 +57,13 @@ function childrenOf(token: MarkdownToken | null): MarkdownToken[] {
 
 function codeLinesOf(token: MarkdownToken | null): MarkdownToken[][] {
 	if (token == null) return emptyCodeLines()
-	if (token.codeTokens != null) return token.codeTokens!
+	if (token!.codeTokens != null) return token!.codeTokens!
 	return emptyCodeLines()
 }
 
 function tokenText(token: MarkdownToken | null): string {
 	if (token == null) return ''
-	if (token.text != null) return token.text!
+	if (token!.text != null) return token!.text!
 	let text = ''
 	const children = childrenOf(token)
 	for (let i = 0; i < children.length; i++) {
@@ -318,7 +318,7 @@ function codeColor(className: string): string {
 
 function codeText(token: MarkdownToken | null): string {
 	if (token == null) return ''
-	if (token.text != null) return token.text!
+	if (token!.text != null) return token!.text!
 	const codeTokens = codeLinesOf(token)
 	let text = ''
 	for (let i = 0; i < codeTokens.length; i++) {

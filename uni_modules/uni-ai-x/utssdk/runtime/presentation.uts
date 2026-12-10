@@ -8,12 +8,13 @@ let ready = false
 let failed = false
 let pending: UTSJSONObject[] = []
 const clients = new Map<string, PresentationClient>()
-const closing = new Map<Worker, number>()
+let workerGeneration = 0
+const closing = new Map<number, number>()
 
-function terminateWorker(target: Worker) {
-	const timer = closing.get(target)
-	if (timer != null) clearTimeout(timer)
-	closing.delete(target)
+function terminateWorker(target: Worker, generation: number) {
+	const timer = closing.get(generation)
+	if (timer != null) clearTimeout(timer!)
+	closing.delete(generation)
 	target.terminate()
 }
 
@@ -30,14 +31,15 @@ function ensureWorker() {
 	if (worker != null || failed) return
 	const created = uni.createWorker('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts')
 	worker = created
+	const generation = ++workerGeneration
 	created.onMessage((message: any) => {
 		const payload = message as UTSJSONObject
 		const action = payload['action'] as string
-		if (action == 'closed' && closing.has(created)) {
-			terminateWorker(created)
+		if (action == 'closed' && closing.has(generation)) {
+			terminateWorker(created, generation)
 			return
 		}
-		if (worker != created || failed) return
+		if (workerGeneration != generation || worker == null || failed) return
 		if (action == 'ready') {
 			if (payload['protocol'] != 10) { failPresentation('Unsupported presentation layout protocol'); return }
 			ready = true
@@ -55,7 +57,7 @@ function ensureWorker() {
 		client.listener(payload)
 	})
 	created.onError((_error: any) => {
-		if (worker == created) failPresentation('Worker execution failed')
+		if (workerGeneration == generation && worker != null) failPresentation('Worker execution failed')
 	})
 }
 
@@ -81,13 +83,17 @@ export function prepareAndroidPresentation(id: string, ops: UTSJSONObject[], don
 		// #endif
 		if (ready) worker!.postMessage(message, null)
 		else pending.push(message)
-	} catch (error) { failPresentation('Worker creation failed: ' + error) }
+	} catch (error) { failPresentation('Worker creation failed: ' + (JSON.stringify(error) ?? 'Unknown error')) }
 }
 
 export function releaseAndroidPresentation(id: string) {
+	// #ifdef APP-IOS
+	iosPresentationResults.delete(id)
+	// #endif
 	clients.delete(id)
 	if (clients.size == 0) {
 		const previous = worker
+		const generation = workerGeneration
 		const canClose = ready && !failed
 		worker = null
 		ready = false
@@ -95,12 +101,37 @@ export function releaseAndroidPresentation(id: string) {
 		pending = []
 		if (previous != null) {
 			if (canClose) {
-				closing.set(previous, setTimeout(() => { terminateWorker(previous) }, 2000))
+				closing.set(generation, setTimeout(() => { terminateWorker(previous!, generation) }, 2000))
 				previous.postMessage({ action: 'close' } as UTSJSONObject, null)
 			} else previous.terminate()
 		}
 		return
 	}
-	pending = pending.filter((message: UTSJSONObject): boolean => message['id'] != id)
+	pending = pending.filter((message: UTSJSONObject): boolean => (message['id'] as string | null) != id)
 	if (ready && !failed) worker?.postMessage({ action: 'release', id: id } as UTSJSONObject, null)
 }
+
+// #ifdef APP-IOS
+const iosPresentationResults = new Map<string, string[]>()
+
+export function submitIosPresentation(id: string, json: string, done: boolean, theme: string,
+	body: string, citationJson: string, windowWidth: number): void {
+	if (!iosPresentationResults.has(id)) iosPresentationResults.set(id, [])
+	const ops = JSON.parse<UTSJSONObject[]>(json) ?? []
+	const citations = JSON.parse<number[]>(citationJson) ?? []
+	prepareAndroidPresentation(id, ops, done, theme, (result: UTSJSONObject): void => {
+		const data = JSON.stringify(result)
+		let queue = iosPresentationResults.get(id)
+		if (data == null || queue == null) return
+		queue!.push(data!)
+		iosPresentationResults.set(id, queue!)
+	}, body, citations, windowWidth)
+}
+
+export function takeIosPresentation(id: string): string {
+	const queue = iosPresentationResults.get(id)
+	if (queue == null || queue.length == 0) return ''
+	iosPresentationResults.set(id, [])
+	return JSON.stringify(queue!) ?? ''
+}
+// #endif

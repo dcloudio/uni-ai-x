@@ -1,4 +1,4 @@
-// #ifdef APP-ANDROID || APP-HARMONY
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 // #ifdef APP-HARMONY
 import { realHarmonyAssetPath } from './app-harmony/asset-path.ets'
 // #endif
@@ -71,4 +71,25 @@ export function requestSnapshotWork(request: UTSJSONObject, callback: (result: U
 	if (ready) worker!.postMessage(request, null)
 	else pending.push(request)
 }
+// #ifdef APP-IOS
+const iosSnapshotResults = new Map<number, string>()
+
+export function submitIosSnapshotWork(json: string, id: number): void {
+	try {
+		const request = JSON.parse<UTSJSONObject>(json)
+		if (request == null) throw new Error('Invalid snapshot request')
+		requestSnapshotWork(request!, (result: UTSJSONObject): void => {
+			iosSnapshotResults.set(id, JSON.stringify(result) ?? '{}')
+		})
+	} catch (_error) {
+		iosSnapshotResults.set(id, '{}')
+	}
+}
+
+export function takeIosSnapshotResults(id: number): string {
+	const result = iosSnapshotResults.get(id) ?? ''
+	iosSnapshotResults.delete(id)
+	return result
+}
+// #endif
 // #endif

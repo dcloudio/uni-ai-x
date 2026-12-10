@@ -6,6 +6,7 @@ import { createSession, feedChunk, finishSession, destroySession } from '@/uni_m
 import type { UniAiMdEvent, UniAiMdOp } from '@/uni_modules/uni-ai-md/utssdk/app-android/index.uts'
 // #endif
 // #ifdef APP-IOS
+import { prepareIosSvgOp } from '../utssdk/worker/index.uts'
 import { createSession, feedChunk, finishSession, destroySession } from '@/uni_modules/uni-ai-md/utssdk/app-ios/index.uts'
 import type { UniAiMdEvent, UniAiMdOp } from '@/uni_modules/uni-ai-md/utssdk/interface.uts'
 // #endif
@@ -226,10 +227,19 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 		const ops = [] as UTSJSONObject[]
 		while (this.uniAiMdPendingOpOffset < this.uniAiMdPendingOps.length) {
 			const op = this.uniAiMdPendingOps[this.uniAiMdPendingOpOffset]
+			// #ifdef APP-IOS
+			const prepared = prepareIosSvgOp(op.kind, op.content, op.op)
+			// #endif
 			ops.push({
 				op: op.op,
+				// #ifdef APP-IOS
+				kind: prepared['kind'] as string,
+				content: prepared['content'] as string,
+				// #endif
+				// #ifndef APP-IOS
 				kind: op.kind,
 				content: op.content,
+				// #endif
 				index: op.index,
 				unchanged: op.unchanged
 			} as UTSJSONObject)
@@ -456,10 +466,19 @@ export class AiRequestWorkerTask extends WorkerTaskImpl {
 		const eventOps = (event as UniAiMdEvent).ops!
 		for (let i = 0; i < eventOps.length; i++) {
 			const op = eventOps[i]
+			// #ifdef APP-IOS
+			const prepared = prepareIosSvgOp(op.kind, op.content, op.op)
+			// #endif
 			result.push({
 				op: op.op,
+				// #ifdef APP-IOS
+				kind: prepared['kind'] as string,
+				content: prepared['content'] as string,
+				// #endif
+				// #ifndef APP-IOS
 				kind: op.kind,
 				content: op.content,
+				// #endif
 				index: op.index,
 				unchanged: op.unchanged
 			} as UTSJSONObject)

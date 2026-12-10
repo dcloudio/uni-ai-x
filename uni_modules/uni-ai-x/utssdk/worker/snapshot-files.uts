@@ -27,53 +27,64 @@ function safeAsset(path: string): boolean {
 	return /^[a-f0-9-]+\/[a-f0-9-]+\.(png|svg|jpg|webp|gif)$/.test(path)
 }
 
-export function persistRenderAssets(messageId: string, snapshot: RenderSnapshot, rootPath: string | null = null, cacheRoot: string | null = null): RenderSnapshot {
-	const result = JSON.parse<RenderSnapshot>(JSON.stringify(snapshot))!
+export function persistRenderAssets(messageId: string, snapshot: RenderSnapshot, rootPath: string | null = null, cacheRoot: string | null = null): RenderSnapshot | null {
+	const decoded = JSON.parse<RenderSnapshot>(JSON.stringify(snapshot) ?? '')
+	if (decoded == null) return null
+	const result = decoded!
 	const fs = assetFileSystem(cacheRoot)
 	const directory = renderContentKey(messageId)
 	const root = assetRoot(rootPath)
-	try { fs.accessSync(root + directory) } catch (_) { fs.mkdirSync(root + directory, true) }
+	try { fs.accessSync(root + directory) } catch (_error) { fs.mkdirSync(root + directory, true) }
 	const sources = new Map<string, string>()
 	const assets = new Set<string>()
-	mapRenderResources(result.blocks, (source: string) => {
-		if (source.length == 0 || /^(https?:|\/static\/)/.test(source)) return source
-		const existing = sources.get(source)
-		if (existing != null) return existing
-		if (source.startsWith(RENDER_ASSET_PREFIX)) {
-			const path = source.substring(RENDER_ASSET_PREFIX.length)
-			if (!safeAsset(path)) throw new Error('Invalid render asset path')
-			fs.accessSync(root + path)
+	let failed = false
+	mapRenderResources(result.blocks, (source: string): string => {
+		try {
+			if (source.length == 0 || /^(https?:|\/static\/)/.test(source)) return source
+			const existing = sources.get(source)
+			if (existing != null) return existing
+			if (source.startsWith(RENDER_ASSET_PREFIX)) {
+				const path = source.substring(RENDER_ASSET_PREFIX.length)
+				if (!safeAsset(path)) throw new Error('Invalid render asset path')
+				fs.accessSync(root + path)
+				assets.add(path)
+				return source
+			}
+			const data = /^data:image\/(png|svg\+xml|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(source)
+			// 变量名不能叫 extension：iOS 会把 uts 编译成 Swift，extension 是 Swift 关键字。
+			let fileExtension: string = ''
+			let encoded = ''
+			if (data != null) {
+				const format = (data[1] as string | null) ?? 'png'
+				fileExtension = format == 'svg+xml' ? 'svg' : format == 'jpeg' ? 'jpg' : format
+				encoded = (data[2] as string | null) ?? ''
+			} else {
+				if (source.startsWith('data:')) throw new Error('Unsupported render image encoding')
+				const suffix = /\.(svg|png|jpg|jpeg|webp|gif)$/.exec(source)
+				if (suffix == null) return source
+				const format = (suffix[1] as string | null) ?? 'png'
+				fileExtension = format == 'jpeg' ? 'jpg' : format
+				encoded = fs.readFileSync(source, 'base64') as string
+			}
+			const path = directory + '/' + renderContentKey(encoded) + '.' + fileExtension
+			let exists = false
+			try { fs.accessSync(root + path); exists = true } catch (_error) { }
+			if (!exists) {
+				fs.writeFileSync(root + path + '.tmp', encoded, 'base64')
+				fs.renameSync(root + path + '.tmp', root + path)
+			}
 			assets.add(path)
+			const reference = RENDER_ASSET_PREFIX + path
+			sources.set(source, reference)
+			return reference
+		} catch (error) {
+			failed = true
 			return source
 		}
-		const data = /^data:image\/(png|svg\+xml|jpeg|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(source)
-		// 变量名不能叫 extension：iOS 会把 uts 编译成 Swift，extension 是 Swift 关键字。
-		let fileExtension = ''
-		let encoded = ''
-		if (data != null) {
-			fileExtension = data[1] == 'svg+xml' ? 'svg' : data[1] == 'jpeg' ? 'jpg' : (data[1] ?? 'png')
-			encoded = data[2] ?? ''
-		} else {
-			if (source.startsWith('data:')) throw new Error('Unsupported render image encoding')
-			const suffix = /\.(svg|png|jpg|jpeg|webp|gif)$/.exec(source)
-			if (suffix == null) return source
-			fileExtension = suffix[1] == 'jpeg' ? 'jpg' : (suffix[1] ?? 'png')
-			encoded = fs.readFileSync(source, 'base64') as string
-		}
-		const path = directory + '/' + renderContentKey(encoded) + '.' + fileExtension
-		let exists = false
-		try { fs.accessSync(root + path); exists = true } catch (_) { }
-		if (!exists) {
-			fs.writeFileSync(root + path + '.tmp', encoded, 'base64')
-			fs.renameSync(root + path + '.tmp', root + path)
-		}
-		assets.add(path)
-		const reference = RENDER_ASSET_PREFIX + path
-		sources.set(source, reference)
-		return reference
 	})
+	if (failed) return null
 	result.assets = []
-	assets.forEach((path: string) => { result.assets.push(path) })
+	assets.forEach((path: any) => { result.assets.push(path as string) })
 	return result
 }
 
@@ -86,18 +97,24 @@ export function restoreRenderAssets(snapshot: RenderSnapshot, body: string, root
 			if (!safeAsset(path)) return null
 			fs.accessSync(root + path)
 		}
-		const result = JSON.parse<RenderSnapshot>(JSON.stringify(snapshot))!
-		mapRenderResources(result.blocks, (source: string) => {
+		const decoded = JSON.parse<RenderSnapshot>(JSON.stringify(snapshot) ?? '')
+		if (decoded == null) return null
+		const result = decoded!
+		let valid = true
+		mapRenderResources(result.blocks, (source: string): string => {
 			if (!source.startsWith(RENDER_ASSET_PREFIX)) return source
 			const path = source.substring(RENDER_ASSET_PREFIX.length)
-			if (!safeAsset(path) || !snapshot.assets.includes(path)) throw new Error('Unlisted render asset')
+			if (!safeAsset(path) || !snapshot.assets.includes(path)) {
+				valid = false
+				return source
+			}
 			return (displayRoot ?? root) + path
 		})
-		return result
-	} catch (_) { return null }
+		return valid ? result : null
+	} catch (_error) { return null }
 }
 
 export function deleteRenderAssets(messageId: string, rootPath: string | null = null) {
 	const path = assetRoot(rootPath) + renderContentKey(messageId)
-	try { assetFileSystem().rmdirSync(path, true) } catch (_) { }
+	try { assetFileSystem().rmdirSync(path, true) } catch (_error) { }
 }

@@ -1,4 +1,4 @@
-// #ifdef APP-ANDROID || APP-HARMONY
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { RenderSnapshot, renderContentKey, persistRenderAssets, restoreRenderAssets, deleteRenderAssets } from '../utssdk/worker/index.uts'
 // #endif
 // #ifdef APP-HARMONY
@@ -9,7 +9,7 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 	constructor() { super() }
 	override entry() { this.postMessage({ action: 'ready' } as UTSJSONObject) }
 	override onMessage(message: any) {
-		// #ifdef APP-ANDROID || APP-HARMONY
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		const request = message as UTSJSONObject
 		const id = request['id'] as number
 		// #ifdef APP-HARMONY
@@ -24,6 +24,28 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 		// #endif
 		try {
 			const action = request['action'] as string
+			// #ifdef APP-IOS
+			if (action == 'read-storage') {
+				const key = request['key'] as string
+				const raw: any = uni.getStorageSync(key)
+				let value: any | null = raw
+				if (typeof raw == 'string') {
+					const text = raw as string
+					value = text.length == 0 ? null : JSON.parse(text)
+				}
+				this.postMessage({ id: id, ok: true, value: value } as UTSJSONObject)
+				return
+			}
+			if (action == 'write-batch') {
+				const entries = request['entries'] as UTSJSONObject[]
+				for (const entry of entries) {
+					const key = entry['key'] as string
+					uni.setStorageSync(key, JSON.stringify(entry['data']))
+				}
+				this.postMessage({ id: id, ok: true } as UTSJSONObject)
+				return
+			}
+			// #endif
 			if (action == 'delete') {
 				deleteRenderAssets(request['messageId'] as string, assetRoot)
 				this.postMessage({ id: id, ok: true } as UTSJSONObject)
@@ -67,9 +89,9 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 					const value = JSON.parse<UTSJSONObject>(raw)
 					if (value == null) continue
 					value['uniAiMdRevision'] = 0
-					if (value['from_uid'] == 'uni-ai' && ((value['body'] as string | null) ?? '').length > 0) value['rendered'] = true
+					if ((value['from_uid'] as string | null) == 'uni-ai' && ((value['body'] as string | null) ?? '').length > 0) value['rendered'] = true
 					const search = value['search'] as UTSJSONObject | null
-					if (search?.['status'] == 'searching') search!['status'] = 'cancelled'
+					if ((search?.['status'] as string | null) == 'searching') search!['status'] = 'cancelled'
 					messages.push(value)
 				}
 				messages.sort((a: UTSJSONObject, b: UTSJSONObject): number => (a['create_time'] as number) - (b['create_time'] as number))
@@ -78,15 +100,19 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 			}
 			// Worker messages are deserialized as UTSJSONObject; normalize the
 			// payload before using it as a RenderSnapshot.
-			const snapshot = JSON.parse<RenderSnapshot>(JSON.stringify(request['snapshot']))!
+			const snapshot = JSON.parse<RenderSnapshot>(JSON.stringify(request['snapshot']) ?? '')
+			if (snapshot == null) {
+				this.postMessage({ id: id, snapshot: null } as UTSJSONObject)
+				return
+			}
 			const body = request['body'] as string
 			if (action == 'persist') {
-				snapshot.bodyKey = renderContentKey(body)
-				const stored = persistRenderAssets(request['messageId'] as string, snapshot, assetRoot, assetCacheRoot)
+				snapshot!.bodyKey = renderContentKey(body)
+				const stored = persistRenderAssets(request['messageId'] as string, snapshot!, assetRoot, assetCacheRoot)
 				// if (stored.assets.length > 0) console.info('[render-snapshot] assets saved: message=' + (request['messageId'] as string) + ' count=' + stored.assets.length)
 				this.postMessage({ id: id, snapshot: stored } as UTSJSONObject)
 			} else {
-				const restored = restoreRenderAssets(snapshot, body, assetRoot, assetDisplayRoot)
+				const restored = restoreRenderAssets(snapshot!, body, assetRoot, assetDisplayRoot)
 				// #ifdef APP-HARMONY
 				if (restored != null) {
 					for (const block of restored.blocks) {
@@ -98,7 +124,7 @@ export class AiSnapshotWorkerTask extends WorkerTaskImpl {
 				this.postMessage({ id: id, snapshot: restored } as UTSJSONObject)
 			}
 		} catch (error) {
-			console.error('[render-snapshot] ' + error)
+			console.error('[render-snapshot] ' + (JSON.stringify(error) ?? 'Unknown error'))
 			this.postMessage({ id: id, snapshot: null } as UTSJSONObject)
 		}
 		// #endif

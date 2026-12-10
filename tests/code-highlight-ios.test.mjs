@@ -12,19 +12,27 @@ const page = loadUts('uni_modules/uni-ai-x/sdk/parseCode-textmate.uts', ['tokens
 const rich = loadUts('uni_modules/uni-ai-x/utssdk/worker/markdown-rich-text.uts', ['markdownCodeTokenToRichTextNodes']);
 const iosPage = loadUts('uni_modules/uni-ai-x/sdk/parseCode-textmate.uts', ['decodeIosCodeTokens'], { MarkdownToken: {} }, ['APP', 'APP-IOS']);
 
-function setup(nativeTokens = () => []) {
+function setup(nativeTokens = () => [], lifecycle = []) {
   class ScopeparserBridge {
-    addGrammar() { return {}; }
+    addGrammar() {
+      const handle = {};
+      lifecycle.push(['create', handle]);
+      return handle;
+    }
     tokenizeLine(_handle, _language, text) { return JSON.stringify(nativeTokens(text)); }
     resetStackHandle() {}
-    destroyStackHandle() {}
+    destroyStackHandle(handle) { lifecycle.push(['destroy', handle]); }
+  }
+  class DispatchQueue {
+    static main = { async: queueMicrotask };
+    async(work) { queueMicrotask(work); }
   }
   return loadUts('uni_modules/uni-highlight/utssdk/app-ios/index.uts',
     ['mapByteOffsetsToCharOffsets', 'CreateHighLighter'], {
-      IToken, ILineTokens, ScopeparserBridge,
+      IToken, ILineTokens, ScopeparserBridge, DispatchQueue, label: null, execute: null,
       JSON: { stringify: JSON.stringify, parseArray: JSON.parse },
       // The JS loader evaluates UTS native argument labels as assignments.
-      withLangId: null, jsonText: null, withHandle: null, text: null,
+      withLangId: null, jsonText: null, withHandle: null, langId: null, text: null,
     }, ['APP', 'APP-IOS']);
 }
 
@@ -105,4 +113,31 @@ test('iOS JSON boundary rejects missing fields, invalid ranges and source loss',
     assert.throws(() => iosPage.decodeIosCodeTokens(JSON.stringify(rows), ['abc']));
   }
   assert.throws(() => iosPage.decodeIosCodeTokens('not json', ['abc']));
+});
+
+test('iOS queues release between pending batches sharing a session ID', async () => {
+  const lifecycle = [];
+  const { CreateHighLighter } = setup(undefined, lifecycle);
+  const highlighter = new CreateHighLighter({ languages: { javascript: {} } });
+  const before = highlighter.tokenizeLinesJson('session', 'javascript', ['old'], false);
+  highlighter.releaseSession('session');
+  const after = highlighter.tokenizeLinesJson('session', 'javascript', ['new'], false);
+  assert.deepEqual(lifecycle, []);
+  await Promise.all([before, after]);
+  assert.deepEqual(lifecycle.map(([event]) => event), ['create', 'destroy', 'create']);
+  assert.equal(lifecycle[0][1], lifecycle[1][1]);
+  assert.notEqual(lifecycle[0][1], lifecycle[2][1]);
+});
+
+test('iOS serializes only the first requested grammar and reuses it across sessions', async () => {
+  const { CreateHighLighter } = setup();
+  const serialized = [];
+  const grammar = language => ({ toJSON() { serialized.push(language); return {}; } });
+  const highlighter = new CreateHighLighter({
+    languages: { javascript: grammar('javascript'), python: grammar('python') },
+  });
+  assert.deepEqual(serialized, []);
+  await highlighter.tokenizeLinesJson('first', 'javascript', ['const x = 1'], true);
+  await highlighter.tokenizeLinesJson('second', 'javascript', ['const y = 2'], true);
+  assert.deepEqual(serialized, ['javascript']);
 });

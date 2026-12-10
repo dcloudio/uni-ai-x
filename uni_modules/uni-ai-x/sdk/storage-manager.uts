@@ -7,6 +7,39 @@ import { saveAndroidMessageInBackground, invalidateAndroidMessageWrite, readAndr
 import * as uniAiWorkerRuntime from '@/uni_modules/uni-ai-x'
 // #endif
 
+// #ifdef APP-IOS
+import { requestIosStorageWork } from './ios-storage-worker.uts'
+
+function readAndroidChatList(receive: (result: UTSJSONObject[] | null) => void) {
+	requestIosStorageWork({ action: 'read-storage', key: 'uni-ai-chatList' } as UTSJSONObject, (result: UTSJSONObject) => {
+		receive(result['ok'] == true ? ((result['value'] as UTSJSONObject[] | null) ?? []) : null)
+	})
+}
+
+function readAndroidChatMessages(chatId: string, receive: (result: UTSJSONObject[] | null) => void) {
+	requestIosStorageWork({ action: 'history', chatId: chatId } as UTSJSONObject, (result: UTSJSONObject) => {
+		receive(result['messages'] as UTSJSONObject[] | null)
+	})
+}
+
+function writeAndroidStorageBatch(entries: UTSJSONObject[], receive: (ok: boolean) => void) {
+	requestIosStorageWork({ action: 'write-batch', entries: entries } as UTSJSONObject, (result: UTSJSONObject) => {
+		receive(result['ok'] == true)
+	})
+}
+
+function saveAndroidMessageInBackground(key: string, message: UTSJSONObject, receive: (ok: boolean) => void) {
+	writeAndroidStorageBatch([{ key: key, data: message } as UTSJSONObject], receive)
+}
+
+function mutateAndroidChatMessages(chatId: string, additions: UTSJSONObject[], removed: string[], deleteAll: boolean, receive: (ok: boolean) => void) {
+	const request = deleteAll ? { action: 'remove-chat', chatId: chatId } as UTSJSONObject
+		: additions.length > 0 ? { action: 'add-message', message: additions[0] } as UTSJSONObject
+		: { action: 'remove-messages', chatId: chatId, messageIds: removed } as UTSJSONObject
+	requestIosStorageWork(request, (result: UTSJSONObject) => { receive(result['ok'] == true) })
+}
+// #endif
+
 // 存储键常量
 type T_STORAGE_KEYS = {
 	CHAT_LIST: string
@@ -98,7 +131,7 @@ function snapshotMessage(message: MsgItem): MsgItem {
 // 存储管理类
 export class StorageManager {
 	addMessageInBackground(message: MsgItem) {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		storageRevision++
 		const snapshot = snapshotMessage(message)
 		removedMessages.delete(message._id)
@@ -110,14 +143,14 @@ export class StorageManager {
 			else console.error('后台新增消息失败: ' + message._id)
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.addMessage(message)
 		// #endif
 	}
 
 	removeMessagesInBackground(chatId: string, ids: string[]) {
 		for (const id of ids) this.removeRenderAssets(id)
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		storageRevision++
 		const removed = ids.slice()
 		for (const id of removed) { pendingWrites.delete(id); removedMessages.add(id) }
@@ -126,13 +159,13 @@ export class StorageManager {
 			else console.error('后台删除消息失败: ' + chatId)
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.removeMessages(chatId, ids)
 		// #endif
 	}
 
 	deleteChatInBackground(chatId: string) {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		storageRevision++
 		removedChats.add(chatId)
 		const ids: string[] = []
@@ -143,25 +176,28 @@ export class StorageManager {
 			else console.error('后台删除会话消息失败: ' + chatId)
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.deleteChat(chatId)
 		// #endif
 	}
 
 	async getChatListAsync(): Promise<AiChat[]> {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatList(resolve) })
 		if (pendingChatList != null) return pendingChatList!.slice()
+		// #ifdef APP-IOS
+		if (result == null) return this.getChatList()
+		// #endif
 		if (result == null) throw new Error('读取会话列表失败')
 		return result as AiChat[]
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		return this.getChatList()
 		// #endif
 	}
 
 	saveChatListInBackground(chats: AiChat[]) {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		const snapshot = chats.map((chat: AiChat): AiChat => ({ id: chat.id, title: chat.title, update_time: chat.update_time }))
 		pendingChatList = snapshot
 		writeAndroidStorageBatch([{ key: STORAGE_KEYS.CHAT_LIST, data: snapshot } as UTSJSONObject], (ok: boolean) => {
@@ -170,30 +206,33 @@ export class StorageManager {
 			else console.error('后台保存会话列表失败')
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.saveChatList(chats)
 		// #endif
 	}
 
 	async getChatMessagesAsync(chatId: string): Promise<MsgItem[]> {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		const revision = storageRevision
 		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatMessages(chatId, resolve) })
 		if (revision != storageRevision) return await this.getChatMessagesAsync(chatId)
+		// #ifdef APP-IOS
+		if (result == null) return this.getChatMessages(chatId)
+		// #endif
 		if (result == null) throw new Error('读取会话消息失败')
 		return (result as MsgItem[]).map((message: MsgItem): MsgItem => {
 			const pending = pendingWrites.get(message._id)
 			return pending == null ? message : snapshotMessage(pending)
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		return this.getChatMessages(chatId)
 		// #endif
 	}
 
 	updateStreamingMessage(message: MsgItem) {
 		if (removedMessages.has(message._id) || removedChats.has(message.chat_id)) return
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		storageRevision++
 		const snapshot = snapshotMessage(message)
 		pendingWrites.set(message._id, snapshot)
@@ -211,7 +250,7 @@ export class StorageManager {
 		}
 		attempt()
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.updateMessage(message)
 		// #endif
 	}
@@ -356,7 +395,7 @@ export class StorageManager {
 	 * hundreds of native storage requests at once.
 	 */
 	async saveChatMessagesBatchAsync(batches: ChatMessageBatch[]): Promise<boolean> {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		const entries: UTSJSONObject[] = []
 		for (const batch of batches) {
 			invalidateKey(STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + batch.chatId + '-msgIds')
@@ -370,7 +409,7 @@ export class StorageManager {
 		}
 		return await new Promise<boolean>((resolve) => { writeAndroidStorageBatch(entries, resolve) })
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		const writes = [] as Promise<boolean>[]
 		for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
 			const batch = batches[batchIndex]

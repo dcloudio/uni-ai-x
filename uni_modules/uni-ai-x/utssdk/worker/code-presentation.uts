@@ -8,7 +8,7 @@ function escapeCodeHtml(text: string): string {
 }
 
 function codeNodeHtml(node: UTSJSONObject): string {
-	if (node['type'] == 'text') return escapeCodeHtml((node['text'] as string | null) ?? '')
+	if ((node['type'] as string | null) == 'text') return escapeCodeHtml((node['text'] as string | null) ?? '')
 	const name = node['name'] as string | null
 	if (name == 'br') return '<br/>'
 	if (name == null) return ''
@@ -137,13 +137,14 @@ export function prepareCodeBlocks(messageId: string, blocks: MarkdownTextRenderB
 			}
 		}
 		block.codeLines = lines
-		block.codeHeight = (Math.max(1, texts.length) * 22 + 16).toString() + 'px'
+		block.codeHeight = (Math.max(1, Number(texts.length)) * 22 + 16).toString() + 'px'
 	})
 	publish()
 	codeBlocks.forEach((block: MarkdownTextRenderBlock) => {
 		if (unchanged.has(block.key)) return
 		const texts = block.text.replace(/\r\n/g, '\n').split('\n')
-		const count = block.isComplete ? texts.length : Math.min(texts.length, block.codeCompleteLines ?? texts.length - 1)
+		const lineCount = Number(texts.length)
+		const count = block.isComplete ? lineCount : Math.min(lineCount, block.codeCompleteLines ?? lineCount - 1)
 		const completedText = texts.slice(0, count).join('\n')
 		if (completedText.length == 0 || completedText == block.codeHighlightedText) return
 		const highlightedText = block.codeHighlightedText ?? ''

@@ -52,6 +52,9 @@ type UniAiMdDataEnvelope = {
 	source?: string
 	format?: string
 	svg?: string
+	svgSource?: string
+	svgWidth?: number
+	svgHeight?: number
 }
 
 const SVG_DATA_URI_PREFIX = 'data:image/svg+xml;base64,'
@@ -232,6 +235,32 @@ function parseEnvelope(payload: string): UniAiMdDataEnvelope | null {
 	}
 }
 
+// #ifdef APP-IOS
+// The request Worker prepares native SVGs before handing the batch to the page.
+export function prepareIosSvgOp(kind: string, content: string, op: number): UTSJSONObject {
+	const original = { kind: kind, content: content } as UTSJSONObject
+	if (op != 1 && op != 3) return original
+	try {
+		const svgHtml = kind == 'html' ? content.trim() : ''
+		const standalone = isOpenTagPrefix(svgHtml, 'svg') &&
+			svgHtml.endsWith('</svg>') && svgHtml.indexOf('</svg>') == svgHtml.length - 6
+		const envelope = kind == 'data' ? parseEnvelope(content) : null
+		const svg = standalone ? svgHtml : (envelope?.svg ?? '')
+		if (svg.length == 0 || (!standalone && envelope?.type != 'math' && envelope?.type != 'mermaid')) return original
+		const size = readSvgSize(svg)
+		const payload = JSON.stringify({
+			type: standalone ? 'image' : envelope?.type,
+			status: envelope?.status, source: envelope?.source,
+			svgSource: svgToImageSource(svg), svgWidth: size.width, svgHeight: size.height
+		} as UTSJSONObject)
+		if (payload == null) return original
+		return { kind: standalone ? 'ios-svg-html' : kind, content: payload! } as UTSJSONObject
+	} catch (_error) {
+		return original
+	}
+}
+// #endif
+
 export class UniAiMdHtmlStreamAdapter {
 	private mergeHtml: boolean
 	constructor(mergeHtml: boolean = true) { this.mergeHtml = mergeHtml }
@@ -253,7 +282,9 @@ export class UniAiMdHtmlStreamAdapter {
 			}
 			// 尾部可能被重新解析为另一种元素，等解析器提交后再发布。
 			if (op.op != 1 && op.op != 3) continue
-			if (op.kind == 'html') {
+			const preparedSvg = op.kind == 'ios-svg-html' ? parseEnvelope(op.content) : null
+			const isHtml = op.kind == 'html' || preparedSvg != null
+			if (isHtml) {
 				if (op.index <= this.committedHtmlIndex || (this.provisionalHtmlIndex >= 0 && op.index < this.provisionalHtmlIndex)) continue
 				if (this.provisionalHtmlIndex >= 0) {
 					if (op.index == this.provisionalHtmlIndex) this.discardProvisionalHtml()
@@ -265,12 +296,21 @@ export class UniAiMdHtmlStreamAdapter {
 			}
 			if (op.kind == 'data') {
 				this.appendData(op.content, op.index)
+			} else if (preparedSvg != null) {
+				if (op.op == 1) this.rememberProvisionalHtml(op.index)
+				const image = this.newEntry('image')
+				image.svgSource = preparedSvg.svgSource ?? ''
+				image.svgWidth = preparedSvg.svgWidth ?? 0
+				image.svgHeight = preparedSvg.svgHeight ?? 0
+				image.blockIndex = op.op == 1 ? -1 : op.index
+				this.entries.push(image)
+				if (op.op == 3) this.committedHtmlIndex = op.index
 			} else if (op.op == 1) {
-				if (op.kind == 'html') this.rememberProvisionalHtml(op.index)
+				if (isHtml) this.rememberProvisionalHtml(op.index)
 				this.appendHtml(op.content)
 			} else {
 				this.commitHtml(op.content, op.index)
-				if (op.kind == 'html') this.committedHtmlIndex = op.index
+				if (isHtml) this.committedHtmlIndex = op.index
 			}
 			applied = true
 		}
@@ -291,7 +331,12 @@ export class UniAiMdHtmlStreamAdapter {
 
 	private rememberProvisionalHtml(index: number): void {
 		this.provisionalHtmlIndex = index
+		// #ifdef APP-IOS
+		this.provisionalEntryCount = Number(this.entries.length)
+		// #endif
+		// #ifndef APP-IOS
 		this.provisionalEntryCount = this.entries.length
+		// #endif
 		this.provisionalLastHtml = this.entries.length > 0 ? this.entries[this.entries.length - 1].html : ''
 	}
 
@@ -474,14 +519,19 @@ export class UniAiMdHtmlStreamAdapter {
 			const entry = this.newEntry('math', key)
 			entry.text = envelope.source ?? ''
 			const svg = envelope.svg ?? ''
-			if (svg.length > 0) {
+			const preparedSource = envelope.svgSource ?? ''
+			if (preparedSource.length > 0) {
+				entry.svgSource = preparedSource
+				entry.svgWidth = envelope.svgWidth ?? 0
+				entry.svgHeight = envelope.svgHeight ?? 0
+			} else if (svg.length > 0) {
 				// 信封的 svg 是明文 SVG（与 HTML 通道内联 svg 同源），转 data URI 并解析根尺寸
 				entry.svgSource = svgToImageSource(svg)
 				const size = readSvgSize(svg)
 				entry.svgWidth = size.width
 				entry.svgHeight = size.height
 			}
-			entry.isComplete = envelope.status == 'complete' && svg.length > 0
+			entry.isComplete = envelope.status == 'complete' && entry.svgSource.length > 0
 			entry.blockIndex = index
 			return entry
 		}
@@ -490,7 +540,12 @@ export class UniAiMdHtmlStreamAdapter {
 			entry.text = envelope.source ?? ''
 			entry.language = 'mermaid'
 			const svg = envelope.svg ?? ''
-			if (svg.length > 0) {
+			const preparedSource = envelope.svgSource ?? ''
+			if (preparedSource.length > 0) {
+				entry.svgSource = preparedSource
+				entry.svgWidth = envelope.svgWidth ?? 0
+				entry.svgHeight = envelope.svgHeight ?? 0
+			} else if (svg.length > 0) {
 				entry.svgSource = svgToImageSource(svg)
 				const size = readSvgSize(svg)
 				entry.svgWidth = size.width

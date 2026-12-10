@@ -59,6 +59,7 @@ function mapRenderHtml(html: string, mapSource: RenderSourceMapper): string {
 		return result
 	}
 
+/** @internal */
 export function mapRenderResources(blocks: MarkdownTextRenderBlock[], mapSource: RenderSourceMapper) {
 	for (const block of blocks) {
 		block.html = mapRenderHtml(block.html, mapSource)

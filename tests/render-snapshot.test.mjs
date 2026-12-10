@@ -30,6 +30,20 @@ function files() {
   return { ...api, data };
 }
 
+test('iOS snapshot worker returns a cache miss when the native decoder returns null', () => {
+  const { AiSnapshotWorkerTask } = loadUts('uni_modules/uni-ai-x/workers/aiSnapshotWorkerTask.uts',
+    ['AiSnapshotWorkerTask'], {
+      WorkerTaskImpl: class { postMessage(result) { this.result = result; } },
+      JSON: { stringify: JSON.stringify, parse: () => null },
+      renderContentKey() { assert.fail('invalid snapshot reached asset preparation'); },
+    }, ['APP', 'APP-IOS']);
+  for (const action of ['persist', 'restore']) {
+    const worker = new AiSnapshotWorkerTask();
+    worker.onMessage({ action, id: 9, snapshot: {} });
+    assert.deepEqual(plain(worker.result), { id: 9, snapshot: null });
+  }
+});
+
 test('final display resources persist once and restore without touching Markdown or code text', () => {
   const api = files();
   const image = 'data:image/png;base64,aGVsbG8=';

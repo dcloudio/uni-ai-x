@@ -1,4 +1,5 @@
 import { ScopeparserBridge } from "scopeparser4ios"
+export type { MarkdownToken, Align } from '../interface.uts'
 
 let scopeparserBridge: ScopeparserBridge | null = null
 let cmarkInitialized = false

@@ -1,5 +1,5 @@
 import { reactive, watch, nextTick, ref } from 'vue';
-// #ifdef APP-ANDROID || APP-HARMONY
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { uniAiMdStreamSetContext } from './uni-ai-md-stream-store.uts'
 // #endif
 // #ifdef APP-ANDROID
@@ -541,7 +541,7 @@ class UniAi {
 		uniAiMdStreamSetLayoutWidth(uni.getWindowInfo().windowWidth)
 		const restoration = uniAiMdStreamBindMessage(msg, (message: MsgItem) => { this.storageManager.updateStreamingMessage(message) })
 		// #endif
-		// #ifdef APP-ANDROID || APP-HARMONY
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		uniAiMdStreamSetContext(msg._id, msg.body, (msg.search?.sources ?? []).map((source) => source.id))
 		// #endif
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -604,12 +604,12 @@ class UniAi {
 	
 	constructor() {
 		initUiTheme()
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		uniAiMdStreamSetLayoutWidth(uni.getWindowInfo().windowWidth)
 		this.storageLoading = true
 		this.storageReady = this.loadDataFromNewStorage()
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP-ANDROID || APP-IOS
 		this.loadDataFromNewStorage()
 		// #endif
 		watch(uiTheme, (theme: string, previousTheme: string) => {
@@ -808,7 +808,7 @@ class UniAi {
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		uniAiMdStreamBindMessage(msg, (message: MsgItem) => { this.storageManager.updateStreamingMessage(message) })
 		// #endif
-		// #ifdef APP-ANDROID || APP-HARMONY
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		uniAiMdStreamSetContext(msg._id, msg.body, (msg.search?.sources ?? []).map((source) => source.id))
 		// #endif
 		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -876,11 +876,11 @@ class UniAi {
 	private async loadDataFromNewStorage(): Promise<void> {
 		try {
 			// 获取会话列表
-			// #ifdef APP-ANDROID
+			// #ifdef APP-ANDROID || APP-IOS
 			const aiChats = await this.storageManager.getChatListAsync()
 			this.storageLoading = false
 			// #endif
-			// #ifndef APP-ANDROID
+			// #ifndef APP-ANDROID || APP-IOS
 			const aiChats = this.storageManager.getChatList()
 			// #endif
 			
@@ -1039,7 +1039,7 @@ class UniAi {
 	}
 	
 	async sendMsg(inputContent: string = ''): Promise<void> {
-		// #ifdef APP-ANDROID
+		// #ifdef APP-ANDROID || APP-IOS
 		if (this.settingsReady != null) await this.settingsReady
 		if (this.storageLoading && this.storageReady != null) await this.storageReady
 		const target = this.currentChat

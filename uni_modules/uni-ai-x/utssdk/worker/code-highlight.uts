@@ -7,7 +7,7 @@ export function setCodeHighlightGrammarRoot(path: string) {
 }
 // #endif
 // Import all grammar files - start
-// #ifndef APP-ANDROID || APP-HARMONY
+// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
 import javascriptGrammar from '@/static/app/uni-highlight-grammar/javascript.tmLanguage.json'
 import pythonGrammar from '@/static/app/uni-highlight-grammar/python.tmLanguage.json'
 import javascriptReactGrammar from '@/static/app/uni-highlight-grammar/Javascript-react.tmLanguage.json'
@@ -78,31 +78,39 @@ const maxCodeCacheEntries = 64
 const maxCodeCacheWeight = 2 * 1024 * 1024
 let codeCacheWeight = 0
 
-type CodeHighlightSession = {
+class CodeHighlightSession {
 	messageId: string
 	id: string
-	source: string[]
-	lines: MarkdownToken[][]
-	tail: Promise<void>
-	released: boolean
+	source: string[] = []
+	lines: MarkdownToken[][] = []
+	tail: Promise<void> = new Promise<void>((resolve, _reject): void => { resolve() })
+	released = false
+
+	constructor(messageId: string, id: string) {
+		this.messageId = messageId
+		this.id = id
+	}
 }
 const highlightSessions = new Map<string, CodeHighlightSession>()
 let highlightSessionSequence = 0
-const sessionDisposals: Promise<void>[] = []
+const sessionDisposals = new Map<string, Promise<void>>()
 
 function disposeHighlightSession(session: CodeHighlightSession) {
 	session.released = true
+	// #ifdef APP-IOS
+	const disposal = session.tail.then((): void => { uniCodeHighlighter?.releaseSession(session.id) })
+	// #endif
+	// #ifndef APP-IOS
 	const disposal = session.tail.then(async () => { await uniCodeHighlighter?.releaseSession(session.id) })
-	sessionDisposals.push(disposal)
-	disposal.then(() => {
-		const index = sessionDisposals.indexOf(disposal)
-		if (index >= 0) sessionDisposals.splice(index, 1)
-	})
+	// #endif
+	sessionDisposals.set(session.id, disposal)
+	disposal.then(() => { sessionDisposals.delete(session.id) })
 }
 
 export async function closeCodeHighlightWorker(): Promise<void> {
 	clearCodeHighlightCache()
-	const disposals = sessionDisposals.slice()
+	const disposals: Promise<void>[] = []
+	sessionDisposals.forEach((disposal: Promise<void>) => { disposals.push(disposal) })
 	for (let i = 0; i < disposals.length; i++) await disposals[i]
 }
 
@@ -111,7 +119,7 @@ export function releaseCodeHighlightSessions(messageId: string, finishPending: b
 	// Native UTS Map iterators reject deletion during forEach.
 	const completedKeys: string[] = []
 	completedCodeCache.forEach((_value: CachedCode, key: string) => { if (key.startsWith(prefix)) completedKeys.push(key) })
-	for (const key of completedKeys) removeCodeCache(key)
+	for (const key of completedKeys) { removeCodeCache(key) }
 	const pendingKeys: string[] = []
 	pendingCodeCache.forEach((_value: PendingCode, key: string) => { if (key.startsWith(prefix)) pendingKeys.push(key) })
 	for (const key of pendingKeys) {
@@ -140,8 +148,9 @@ function tokensForLine(source: string, parsed: ILineTokens | null): MarkdownToke
 	const tokens = [] as MarkdownToken[]
 	let cursor = 0
 	parsed?.tokens.forEach((token) => {
-		const start = Math.max(cursor, Math.min(token.startIndex, source.length))
-		const end = Math.max(0, Math.min(token.endIndex, source.length))
+		const length = Number(source.length)
+		const start = Math.max(cursor, Math.min(token.startIndex, length))
+		const end = Math.max(0, Math.min(token.endIndex, length))
 		if (start >= end) return
 		// Native grammars can leave gaps, including tails of multiline constructs.
 		// Highlight ranges decorate source; they must never decide which text survives.
@@ -149,7 +158,7 @@ function tokensForLine(source: string, parsed: ILineTokens | null): MarkdownToke
 		tokens.push({ text: source.substring(start, end), className: scopeClassName(token.scopes ?? null) } as MarkdownToken)
 		cursor = end
 	})
-	if (cursor < source.length) tokens.push({ text: source.substring(cursor), className: '' } as MarkdownToken)
+	if (cursor < source.length) tokens.push({ text: source.slice(cursor), className: '' } as MarkdownToken)
 	return tokens
 }
 
@@ -162,7 +171,7 @@ function parseIncrementalCode(callback: ParseCodeTextCallBack, messageId: string
 	let session = highlightSessions.get(key)
 	if (session == null) {
 		highlightSessionSequence += 1
-		session = { messageId, id: 'code-' + highlightSessionSequence.toString(), source: [], lines: [], tail: Promise.resolve(), released: false }
+		session = new CodeHighlightSession(messageId, 'code-' + highlightSessionSequence.toString())
 		// Bound native syntax stacks independently of the completed-result cache.
 		if (highlightSessions.size >= 64) {
 			let oldest = ''
@@ -175,33 +184,36 @@ function parseIncrementalCode(callback: ParseCodeTextCallBack, messageId: string
 	highlightSessions.delete(key)
 	highlightSessions.set(key, session)
 	const active = session
-	active.tail = active.tail.then(async () => {
-		if (active.released) {
-			callback({ lines: [], language, error: '代码高亮会话已释放' })
-			return
+	active.tail = active.tail.then((): Promise<void> => tokenizeSessionUpdate(active, callback, source, language))
+}
+
+async function tokenizeSessionUpdate(active: CodeHighlightSession, callback: ParseCodeTextCallBack,
+	source: string, language: string): Promise<void> {
+	if (active.released) {
+		callback({ lines: [], language, error: '代码高亮会话已释放' })
+		return
+	}
+	try {
+		await new Promise<void>((resolve, reject): void => initUniCodeHighlighter((): void => { resolve() }, (message: string): void => { reject(new Error(message)) }))
+		const sourceLines = source.split('\n')
+		let appendOnly = sourceLines.length >= active.source.length
+		for (let i = 0; appendOnly && i < active.source.length; i++) {
+			if (active.source[i] != sourceLines[i]) appendOnly = false
 		}
-		try {
-			await new Promise<void>((resolve, reject): void => initUniCodeHighlighter((): void => { resolve() }, (message: string): void => { reject(new Error(message)) }))
-			const sourceLines = source.split('\n')
-			let appendOnly = sourceLines.length >= active.source.length
-			for (let i = 0; appendOnly && i < active.source.length; i++) {
-				if (active.source[i] != sourceLines[i]) appendOnly = false
-			}
-			const start = appendOnly ? active.source.length : 0
-			const added = sourceLines.slice(start)
-			const parsed = added.length > 0 ? await uniCodeHighlighter!.tokenizeLines(active.id, language, added, start == 0) : [] as ILineTokens[]
-			if (parsed.length != added.length) throw new Error('代码高亮返回行数不一致')
-			const lines = appendOnly ? active.lines.slice() : [] as MarkdownToken[][]
-			for (let i = 0; i < added.length; i++) lines.push(tokensForLine(added[i], parsed[i]))
-			active.source = sourceLines
-			active.lines = lines
-			callback({ lines, language, error: null })
-		} catch (error) {
-			active.source = []
-			active.lines = []
-			callback({ lines: [], language, error: '代码增量高亮失败' })
-		}
-	})
+		const start = appendOnly ? active.source.length : 0
+		const added = sourceLines.slice(start)
+		const parsed = added.length > 0 ? await uniCodeHighlighter!.tokenizeLines(active.id, language, added, start == 0) : [] as ILineTokens[]
+		if (parsed.length != added.length) throw new Error('代码高亮返回行数不一致')
+		const lines = appendOnly ? active.lines.slice() : [] as MarkdownToken[][]
+		for (let i = 0; i < added.length; i++) lines.push(tokensForLine(added[i], parsed[i]))
+		active.source = sourceLines
+		active.lines = lines
+		callback({ lines, language, error: null })
+	} catch (error) {
+		active.source = []
+		active.lines = []
+		callback({ lines: [], language, error: '代码增量高亮失败' })
+	}
 }
 
 function removeCodeCache(key: string) {
@@ -266,7 +278,7 @@ function runCodeRequest(key: string, pending: PendingCode, messageId: string, bl
 		if (pendingCodeCache.get(key) != pending) return
 		const done = pending.request
 		const next = pending.next
-		if (result.error == null && !pending.releaseWhenIdle) putCodeCache(key, done.source, result.lines)
+		if (result.error == null && !pending.releaseWhenIdle) putCodeCache(key, done!.source, result.lines)
 		pendingCodeCache.delete(key)
 		if (next != null) {
 			requestCachedCodeText(next.callback, messageId, blockKey, next.source, language)
@@ -277,7 +289,7 @@ function runCodeRequest(key: string, pending: PendingCode, messageId: string, bl
 			if (session != null) disposeHighlightSession(session)
 			highlightSessions.delete(key)
 		}
-		done.callback(result)
+		done!.callback(result)
 	}, messageId, blockKey, pending.request.source, language)
 }
 
@@ -295,7 +307,7 @@ export function requestCachedCodeText(callback: ParseCodeTextCallBack, messageId
 		if (pending.request.source == codeText) {
 			const previous = pending.request
 			pending.request = request
-			cancelCodeRequest(previous)
+			cancelCodeRequest(previous!)
 			if (pending.next != null) {
 				const obsolete = pending.next!
 				pending.next = null
@@ -304,7 +316,7 @@ export function requestCachedCodeText(callback: ParseCodeTextCallBack, messageId
 		} else {
 			const previous = pending.next
 			pending.next = request
-			if (previous != null) cancelCodeRequest(previous)
+			if (previous != null) cancelCodeRequest(previous!)
 		}
 		return true
 	}
@@ -345,14 +357,14 @@ function getTmlFile(filePaths: TmlFile[]) {
 		})
 	} catch (err) {
 		console.error('读取tml文件失败，请检查文件是否存在', err, filePaths)
-		throw new Error('读取代码高亮语法文件失败')
+		return null
 	}
 	return res
 }
 
 function initUniCodeHighlighter(callBack: () => void, onFailure: (message: string) => void){
 	if (uniCodeHighlighter == null) {
-		// #ifndef APP-ANDROID || APP-HARMONY
+		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
 		// 根据 grammarList 生成tmls
 		const tmls = {
 			javascript: javascriptGrammar,
@@ -378,7 +390,7 @@ function initUniCodeHighlighter(callBack: () => void, onFailure: (message: strin
 			xsl: xslGrammar
 		}
 		// #endif
-		// #ifdef APP-ANDROID || APP-HARMONY
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		const tmlsList = [] as TmlFile[]
 		grammarList.forEach(item => {
 			tmlsList.push({
@@ -387,6 +399,7 @@ function initUniCodeHighlighter(callBack: () => void, onFailure: (message: strin
 			})
 		})
 		const tmls = getTmlFile(tmlsList)
+		if (tmls == null) { onFailure('读取代码高亮语法文件失败'); return }
 		// #endif
 		// #ifdef APP
 		uniCodeHighlighter = new CreateHighLighter({ languages: tmls } as HighLighterOptions)
@@ -444,7 +457,7 @@ export function parseCodeText(parseCodeTextCallBack: ParseCodeTextCallBack, code
 					})
 				});
 			}).catch((error) => {
-				const res: ParseCodeTextRes = { lines: [], language: language, error: '' + error }
+				const res: ParseCodeTextRes = { lines: [], language: language, error: (JSON.stringify(error) ?? 'Unknown error') }
 				runOnDispatcher('main', () => {
 					parseCodeTextCallBack(res)
 					// measureCodePerformance('parseCodeText', startedAt, language)

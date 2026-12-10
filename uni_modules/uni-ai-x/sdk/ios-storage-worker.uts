@@ -1,0 +1,25 @@
+// #ifdef APP-IOS
+import * as uniAiWorkerRuntime from '@/uni_modules/uni-ai-x'
+
+let iosSnapshotSequence = 0
+export function requestIosStorageWork(request: UTSJSONObject, receive: (result: UTSJSONObject) => void) {
+	const id = ++iosSnapshotSequence
+	try {
+		uniAiWorkerRuntime.submitIosStorageRequest(JSON.stringify(request) ?? '{}', id)
+	} catch (error) {
+		receive({} as UTSJSONObject)
+		return
+	}
+	const started = Date.now()
+	const timer = setInterval(() => {
+		let result: UTSJSONObject | null = null
+		try {
+			const json = uniAiWorkerRuntime.takeIosStorageResult(id)
+			if (json.length == 0 && Date.now() - started < 32000) return
+			if (json.length > 0) result = JSON.parse<UTSJSONObject>(json)
+		} catch (_) {}
+		clearInterval(timer)
+		receive(result ?? ({} as UTSJSONObject))
+	}, 40)
+}
+// #endif

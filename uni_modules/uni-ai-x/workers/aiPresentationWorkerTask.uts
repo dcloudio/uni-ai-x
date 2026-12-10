@@ -1,4 +1,4 @@
-// #ifdef APP-ANDROID || APP-HARMONY
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { UniAiMdHtmlStreamAdapter, UniAiMdHtmlRenderBlock } from '../utssdk/worker/uni-ai-md-html.uts'
 import { nativeRenderBlock } from '../utssdk/worker/native-presentation.uts'
 import type { AiWorkerOp } from '../utssdk/worker/interface.uts'
@@ -15,12 +15,17 @@ import { prepareMathSourceLayout } from '../utssdk/worker/math-layout.uts'
 import { prepareUniAiMdHtml } from '../utssdk/worker/markdown-html.uts'
 
 const FIRST_PRESENTATION_DELAY = 64
+// #ifdef APP-IOS
+const STREAM_PRESENTATION_INTERVAL = 64
+// #endif
+// #ifndef APP-IOS
 const STREAM_PRESENTATION_INTERVAL = 288
+// #endif
 
 class PresentationEntry {
 	// Merge adjacent ordinary HTML so headings, paragraphs and lists share one RichText.
 	// Harmony must preserve its existing HTML block boundaries and tail semantics.
-	// #ifdef APP-ANDROID
+	// #ifdef APP-ANDROID || APP-IOS
 	adapter = new UniAiMdHtmlStreamAdapter(true)
 	// #endif
 	// #ifdef APP-HARMONY
@@ -46,8 +51,14 @@ class PresentationEntry {
 }
 
 function sameDisplayBlock(a: MarkdownTextRenderBlock, b: MarkdownTextRenderBlock): boolean {
+	// #ifdef APP-IOS
+	const sameCodeLines = a.codeHighlightedText == b.codeHighlightedText
+	// #endif
+	// #ifndef APP-IOS
+	const sameCodeLines = a.codeLines === b.codeLines
+	// #endif
 	return a.kind == b.kind && a.key == b.key && a.html == b.html && a.text == b.text &&
-		a.language == b.language && a.isComplete == b.isComplete && a.codeLines === b.codeLines &&
+		a.language == b.language && a.isComplete == b.isComplete && sameCodeLines &&
 		a.codeHeight == b.codeHeight && a.table === b.table && a.level == b.level &&
 		a.codeHighlightedText == b.codeHighlightedText &&
 		a.math?.sourceWidth == b.math?.sourceWidth && a.math?.sourceHeight == b.math?.sourceHeight &&
@@ -113,7 +124,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				current.notes = notes
 				current.noteKeys = signature
 			}
-			if (current.citationIds.join(',') != ids.join(',')) current.contextDirty = true
+			if (JSON.stringify(current.citationIds) != JSON.stringify(ids)) current.contextDirty = true
 			current.body = body
 			current.citationIds = ids
 			const rawOps = payload['ops'] as UTSJSONObject[]
@@ -141,7 +152,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 	}
 
 	private fail(id: string, error: any) {
-		this.postMessage({ action: 'error', id: id, message: '' + error } as UTSJSONObject)
+		this.postMessage({ action: 'error', id: id, message: (JSON.stringify(error) ?? 'Unknown error') } as UTSJSONObject)
 	}
 
 	private prepare(id: string, entry: PresentationEntry) {
@@ -160,13 +171,16 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 			const block = nativeRenderBlock(raw[i], entry.done)
 			if (block.kind == 'math') {
 				const previous = i < entry.blocks.length ? entry.blocks[i] : null
-				const sameSource = previous != null && previous.text == block.text && previous.svgSource == block.svgSource && previous.svgWidth == block.svgWidth && previous.svgHeight == block.svgHeight
+				const sameSource = previous != null && previous!.text == block.text && previous!.svgSource == block.svgSource && previous!.svgWidth == block.svgWidth && previous!.svgHeight == block.svgHeight
 				const layout = prepareMathSourceLayout(block.text, entry.windowWidth)
 				// #ifdef APP-ANDROID
 				layout.sourceIdentity = sameSource ? previous.math?.sourceIdentity : id + ':' + block.key + ':' + version.toString()
 				// #endif
 				// #ifdef APP-HARMONY
 				layout.sourceIdentity = sameSource ? (previous.math?.sourceIdentity ?? null) : id + ':' + block.key + ':' + version.toString()
+				// #endif
+				// #ifdef APP-IOS
+				layout.sourceIdentity = sameSource ? previous?.math?.sourceIdentity : id + ':' + block.key + ':' + version.toString()
 				// #endif
 				layout.sourceText = block.text.trim()
 				block.math = layout
@@ -195,7 +209,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				if (i < entry.sent.length && sameDisplayBlock(source, entry.sent[i])) continue
 				const lines = source.codeLines ?? []
 				const old = i < entry.sent.length ? entry.sent[i] : null
-				const oldLines = old != null && old.key == source.key && old.kind == source.kind ? (old.codeLines ?? []) : []
+				const oldLines = old != null && old!.key == source.key && old!.kind == source.kind ? (old!.codeLines ?? []) : []
 				const codePatch = buildCodeHtmlPatch(lines, oldLines)
 				// Only immutable strings and display metadata cross the Worker boundary.
 				const block = {
@@ -206,7 +220,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 						text: line.text, html: line.html
 					} as UTSJSONObject)),
 					codeHtml: codePatch.html, codeHtmlPrefix: codePatch.prefixLength,
-					codeContentHeight: (Math.max(1, lines.length) * 22).toString() + 'px',
+					codeContentHeight: (Math.max(1, Number(lines.length)) * 22).toString() + 'px',
 					codeHeight: source.codeHeight ?? '', table: source.table ?? null, math: source.math ?? null,
 					codeHighlightedText: source.codeHighlightedText ?? '',
 					level: source.level, indent: source.indent, marker: source.marker, quoteDepth: source.quoteDepth,
@@ -233,7 +247,7 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 }
 // #endif
 
-// #ifndef APP-ANDROID || APP-HARMONY
+// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
 // Worker 入口在非 Android 平台也会生成，保留同名空实现保证编译；运行时不会创建该 Worker。
 export class AiPresentationWorkerTask extends WorkerTaskImpl {
 	override entry() {}

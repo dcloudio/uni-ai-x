@@ -60,3 +60,33 @@ test('pending Mermaid fence stays code even if its HTML fragment is closed', () 
   assert.equal(block.kind, 'code');
   assert.equal(block.language, 'mermaid-pending');
 });
+
+test('iOS encodes native formula and paired Mermaid SVG in the Worker before applying ops', () => {
+  const path = 'uni_modules/uni-ai-x/utssdk/worker/uni-ai-md-html.uts';
+  const flags = ['APP', 'APP-IOS'];
+  const { prepareIosSvgOp } = loadUts(path, ['prepareIosSvgOp'], {
+    ...html, TextEncoder, uni: { arrayBufferToBase64: value => Buffer.from(value).toString('base64') },
+  }, flags);
+  const { UniAiMdHtmlStreamAdapter: IosAdapter } = loadUts(path, ['UniAiMdHtmlStreamAdapter'], {
+    ...html, TextEncoder: class { constructor() { throw new Error('SVG encoded on the page'); } },
+  }, flags);
+  const svg = '<svg width="320" height="140"><text>中文😀</text></svg>';
+  const makeOp = (kind, value, index) => ({
+    ...op(3, value, kind, index),
+    ...prepareIosSvgOp(kind, value, 3),
+  });
+  const adapter = new IosAdapter();
+  adapter.applyOps([
+    makeOp('data', JSON.stringify({ type: 'math', source: 'x', status: 'complete', svg }), 1),
+    makeOp('html', svg, 2),
+    makeOp('data', JSON.stringify({ type: 'mermaid', source: 'gantt', svg }), 2),
+  ]);
+  const blocks = adapter.getBlocks();
+  assert.deepEqual(Array.from(blocks, block => block.kind), ['math', 'mermaid']);
+  for (const block of blocks) {
+    assert.equal(block.svgWidth, 320);
+    assert.equal(block.svgHeight, 140);
+    assert.equal(Buffer.from(block.svgSource.split(',')[1], 'base64').toString(), svg);
+  }
+  assert.equal(blocks[0].isComplete, true);
+});
