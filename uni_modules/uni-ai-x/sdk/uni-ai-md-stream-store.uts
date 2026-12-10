@@ -16,6 +16,9 @@ import { pluginBackgroundFor } from './plugin-theme.uts'
 import type { MsgItem } from '../types.uts'
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { RenderSnapshot, RENDER_SNAPSHOT_VERSION } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
+// #ifdef APP-IOS
+import { mapRenderResources, renderContentKey, validRenderSnapshot } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
+// #endif
 // #endif
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 // 命名空间导入：被条件编译屏蔽的具名导入仍会被 Rollup 解析并报缺失导出，命名空间成员不校验。
@@ -144,6 +147,7 @@ function releaseAndroidPresentation(id: string): void {
 
 const iosPresentationPolls = new Map<string, number>()
 const iosPresentationDeadlines = new Map<string, number>()
+const IOS_FINAL_PRESENTATION_GRACE_MS = 800
 
 function submitIosPresentation(entry: UniAiMdStreamEntry, ops: UTSJSONObject[], done: boolean,
 	receive: (message: UTSJSONObject) => void) {
@@ -215,10 +219,22 @@ function notifyEntry(entry: UniAiMdStreamEntry) {
 	persistCompleteEntry(entry)
 }
 
+// #ifdef APP-IOS
+function canStoreIosSnapshotInline(blocks: MarkdownTextRenderBlock[]): boolean {
+	let portable = true
+	mapRenderResources(blocks, (source: string): string => {
+		if (source.length > 0 && !/^(data:image\/|https?:|\/static\/)/.test(source)) portable = false
+		return source
+	})
+	return portable
+}
+// #endif
+
 function persistCompleteEntry(entry: UniAiMdStreamEntry) {
 	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 	const message = entry.message
-	if (message == null || entry.save == null || !entry.done || !entry.settled || entry.failed || entry.restored || entry.restoring || entry.textBlocks.length == 0) return
+	const save = entry.save
+	if (message == null || save == null || !entry.done || !entry.settled || entry.failed || entry.restored || entry.restoring || entry.textBlocks.length == 0) return
 	if (entry.savingVersion == entry.preparationVersion &&
 		(message.renderSnapshot != null || entry.saveInFlightVersion == entry.preparationVersion || entry.saveRetryTimer != 0)) return
 	if (!entry.textBlocks.every((block: MarkdownTextRenderBlock): boolean => block.isComplete &&
@@ -237,6 +253,14 @@ function persistCompleteEntry(entry: UniAiMdStreamEntry) {
 	entry.savingVersion = version
 	const snapshot: RenderSnapshot = { version: RENDER_SNAPSHOT_VERSION, bodyKey: '', theme: theme,
 		width: width, citations: (message.search?.sources ?? []).map((source) => source.id).join(','), assets: [], blocks: cloneBlocks(entry.textBlocks) }
+	// #ifdef APP-IOS
+	if (canStoreIosSnapshotInline(snapshot.blocks)) {
+		snapshot.bodyKey = renderContentKey(body)
+		message.renderSnapshot = snapshot
+		save(message)
+		return
+	}
+	// #endif
 	const isCurrent = (): boolean => streamEntries.get(entry.messageId) == entry && entry.preparationVersion == version && message.body == body && presentationTheme == theme && presentationWidth == width
 	const attempt = () => {
 	if (!isCurrent()) {
@@ -283,6 +307,18 @@ export function uniAiMdStreamBindMessage(message: MsgItem, save: (message: MsgIt
 		uniAiMdStreamRequestRebuild(message._id, message.body)
 		return Promise.resolve()
 	}
+	// #ifdef APP-IOS
+	if (snapshot != null && validRenderSnapshot(snapshot, message.body) && snapshot.assets.length == 0) {
+		const blocks = cloneBlocks(snapshot.blocks)
+		if (canStoreIosSnapshotInline(blocks)) {
+			entry.textBlocks = blocks
+			entry.restored = true
+			entry.done = true
+			notifyEntry(entry)
+			return Promise.resolve()
+		}
+	}
+	// #endif
 	entry.restoring = true
 	const body = message.body
 	entry.body = body
@@ -545,6 +581,14 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 		entry.settled = message['settled'] == true && message['body'] == entry.body &&
 			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
 		// #ifdef APP-IOS
+		if (entry.done && !entry.settled && !entry.preparationQueued && blocks.length > 0 &&
+			message['body'] == entry.body && message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth &&
+			blocks.every((block: MarkdownTextRenderBlock): boolean => block.isComplete)) {
+			// The Worker delivered complete blocks for the final body without a completion acknowledgment.
+			// Give it time to finish before using the existing presentation fallback.
+			const deadline = iosPresentationDeadlines.get(entry.workerId) ?? 0
+			iosPresentationDeadlines.set(entry.workerId, Math.min(deadline, Date.now() + IOS_FINAL_PRESENTATION_GRACE_MS))
+		}
 		if (entry.settled) entry.fallbackOps = []
 		// #endif
 		// #ifdef APP-HARMONY

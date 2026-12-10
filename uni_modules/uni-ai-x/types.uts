@@ -116,7 +116,7 @@ export type MessageSearch = {
 	error: string
 }
 
-// #ifdef APP-ANDROID || APP-HARMONY
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 // Keep the persisted snapshot shape local: importing the renderer here creates
 // a runtime module cycle in the Harmony UTS output during app startup.
 type StoredRenderSnapshot = {
@@ -150,7 +150,7 @@ export type MsgItem = {
 	chat_id: string,
 	markdownHtml?: string
 	markdownBlocks?: string
-	// #ifdef APP-ANDROID || APP-HARMONY
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 	renderSnapshot?: StoredRenderSnapshot
 	// #endif
 	search?: MessageSearch

@@ -44,6 +44,21 @@ test('iOS snapshot worker returns a cache miss when the native decoder returns n
   }
 });
 
+test('iOS binds a saved reply with inline SVG without requesting Worker restoration', async () => {
+  const { uniAiMdStreamBindMessage, uniAiMdStreamGetBlocks } = loadUts(
+    'uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts',
+    ['uniAiMdStreamBindMessage', 'uniAiMdStreamGetBlocks'], {
+      ...pure, ref: value => ({ value }), reactive: value => value,
+      UniAiMdHtmlStreamAdapter: class {},
+      requestSnapshotWork() { assert.fail('inline restore called the snapshot Worker'); },
+      requestAiWorkerMarkdownRebuild() { assert.fail('inline restore rebuilt Markdown'); },
+    }, ['APP', 'APP-IOS']);
+  const svgSource = 'data:image/svg+xml;base64,PHN2Zy8+';
+  const stored = snapshot([block({ kind: 'image', svgSource, svgWidth: 2, svgHeight: 3 })]);
+  await uniAiMdStreamBindMessage({ _id: 'inline', from_uid: 'uni-ai', body: 'hello', renderSnapshot: stored }, () => {});
+  assert.equal(uniAiMdStreamGetBlocks('inline')[0].svgSource, svgSource);
+});
+
 test('final display resources persist once and restore without touching Markdown or code text', () => {
   const api = files();
   const image = 'data:image/png;base64,aGVsbG8=';
