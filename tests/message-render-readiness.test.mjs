@@ -216,6 +216,23 @@ test('unsupported code highlighting settles to escaped source in both presentati
   }
 });
 
+test('iOS presentation Worker reads the completion flag through the typed JSON getter', () => {
+  const messages = [];
+  const { AiPresentationWorkerTask } = loadUts('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts', ['AiPresentationWorkerTask'], {
+    WorkerTaskImpl: class { postMessage(message) { messages.push(message); } },
+    UniAiMdHtmlStreamAdapter: class { getBlocks() { return []; } },
+    prepareCodeBlocks: (_id, blocks, publish) => publish(blocks),
+    setTimeout() { assert.fail('a final submission should bypass the streaming timer'); },
+  }, ['APP', 'APP-IOS']);
+  const worker = new AiPresentationWorkerTask();
+  worker.onMessage({
+    action: 'prepare', id: 'ios-final', body: 'answer', theme: 'light', windowWidth: 360, citationIds: [], ops: [],
+    done: Object(true),
+    getBoolean(key, fallback) { return key === 'done' ? this.done.valueOf() : fallback; },
+  });
+  assert.equal(messages.at(-1).settled, true);
+});
+
 test('cold history rebuild with Bash code reaches worker completion and shows the last toolbar', () => {
   const ui = toolbar('APP-ANDROID', 'none');
   const callbacks = [], messages = [];

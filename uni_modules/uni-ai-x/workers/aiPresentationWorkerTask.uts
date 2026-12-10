@@ -133,7 +133,13 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				index: op['index'] as number, unchanged: op['unchanged'] as boolean
 			} as AiWorkerOp))
 			if (ops.length > 0) current.adapter.applyOps(ops)
-			if (payload['done'] == true) {
+			// #ifdef APP-IOS
+			const done = payload.getBoolean('done', false)
+			// #endif
+			// #ifndef APP-IOS
+			const done = payload['done'] == true
+			// #endif
+			if (done) {
 				current.done = true
 			}
 			// Coalesce stream bursts without delaying the final flush.
