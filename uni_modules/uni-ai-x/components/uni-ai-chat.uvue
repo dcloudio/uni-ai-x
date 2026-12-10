@@ -516,6 +516,10 @@
 			if (hasAiSegment) {
 				const toolbar = aiRenderPart('toolbar', 'toolbar')
 				toolbar.ready = display.complete
+				// #ifdef APP-IOS
+				// Copy and retry use the finished reply, independently of Markdown presentation.
+				toolbar.ready = display.complete || emptyState == 'completed' || emptyState == 'stop'
+				// #endif
 				// #ifdef APP-ANDROID
 				// Commit actions in the mounted tail row. A new virtual row created
 				// during native stream completion can remain detached on Android.
@@ -740,7 +744,7 @@
 	let followFinalReady = false
 	let followBottomSince = 0
 	let followBottomHoldMs = 0
-	// #ifdef APP-HARMONY
+	// #ifdef APP-HARMONY || APP-IOS
 	followBottomHoldMs = 350
 	// #endif
 	let enteredStreamingChat = false
@@ -797,6 +801,11 @@
 		}
 		if (!finished) followFinalReady = false
 		else if (timestamp - followStableSince >= 150) followFinalReady = true
+		// #ifdef APP-IOS
+		// Follow the visible tail as soon as streaming ends, including while the
+		// final presentation is still preparing or mounting rows.
+		if (state.value == 'completed') return bottom
+		// #endif
 		// #ifdef MP
 		return bottom
 		// #endif
@@ -819,13 +828,22 @@
 			const bottom = bufferedFollowTarget(realBottom, viewportHeight, timestamp)
 			const remaining = bottom - top
 			const shouldAdvance = remaining > 1 &&
-				(bottomFollowSpeed > 0 || followFinalReady || remaining >= bottomFollowRestartDistance)
+				(bottomFollowSpeed > 0 || followFinalReady || remaining >= bottomFollowRestartDistance
+					// #ifdef APP-IOS
+					|| state.value == 'completed'
+					// #endif
+				)
 			if (shouldAdvance) {
 				const seconds = elapsed / 1000
 				const targetSpeed = Math.min(bottomFollowMaxSpeed, remaining / bottomFollowSlowdownSeconds)
 				// New rows increase the target gradually; an approaching target limits speed immediately.
 				bottomFollowSpeed = Math.min(targetSpeed, bottomFollowSpeed + bottomFollowAcceleration * seconds)
-				const step = Math.min(remaining, Math.max(0.5, bottomFollowSpeed * seconds))
+				let minimumStep = 0.5
+				// #ifdef APP-IOS
+				// The native offset can round away a fractional correction near the bottom.
+				if (state.value == 'completed') minimumStep = 1
+				// #endif
+				const step = Math.min(remaining, Math.max(minimumStep, bottomFollowSpeed * seconds))
 				scrollTop.value = top + step
 			} else {
 				bottomFollowSpeed = 0

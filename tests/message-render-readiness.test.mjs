@@ -13,7 +13,7 @@ const taskApi = () => loadUts('uni_modules/uni-ai-x/sdk/message-render-tasks.uts
 function toolbar(platform = 'APP-ANDROID', chatState = 'completed', embedded = false) {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-x-msg/uni-ai-x-msg.uvue', import.meta.url), 'utf8');
   const enabled = [true];
-  const source = full.slice(full.indexOf('const toolbarDelayReady'), full.indexOf('const shouldShowToolBar'))
+  const source = full.slice(full.indexOf('const isToolbarSegment'), full.indexOf('const msgSegmentStyle'))
     .split('\n').filter(line => {
       const directive = /^\s*\/\/\s*#(ifdef|ifndef|endif)\b\s*(.*)/.exec(line);
       if (!directive) return enabled.at(-1);
@@ -29,7 +29,8 @@ function toolbar(platform = 'APP-ANDROID', chatState = 'completed', embedded = f
   const watches = [], ticks = [], unmounts = [], timers = new Map();
   let now = 0, sequence = 0;
   const ref = value => ({ value });
-  const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) + '\nreturn { toolbarDelayReady };})()', {
+  const result = platform === 'APP-IOS' ? '{ shouldShowToolBar }' : '{ toolbarDelayReady }';
+  const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) + '\nreturn ' + result + ';})()', {
     msg, state, props: { toolbar: embedded }, parts: ref(embedded ? [{ kind: 'html' }] : [{ kind: 'toolbar' }]), ref, computed: getter => ({ get value() { return getter(); } }),
     isLastAiMsg: ref(true), calendarConfirmationRevision: ref(0), uiTheme: ref('light'), messageToolBarVisible: ref(true),
     ...tasks, uniAiMdStreamIsSettled: () => presentation.settled,
@@ -68,6 +69,18 @@ test('network completion waits for native presentation, then a full quiet second
   assert.equal(api.toolbarDelayReady.value, false);
   api.advance(1);
   assert.equal(api.toolbarDelayReady.value, true);
+});
+
+test('iOS recreates a completed toolbar even if Markdown presentation is pending', () => {
+  for (let mount = 0; mount < 2; mount++) {
+    const api = toolbar('APP-IOS');
+    assert.equal(api.presentation.settled, false);
+    assert.equal(api.shouldShowToolBar.value, true);
+    assert.equal(api.timers.size, 0);
+    api.state.value = 'processing';
+    assert.equal(api.shouldShowToolBar.value, false);
+    api.unmount();
+  }
 });
 
 test('actions embedded after an Android body retain the native readiness and quiet-period gates', () => {

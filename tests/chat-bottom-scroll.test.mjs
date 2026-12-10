@@ -4,10 +4,11 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
 
-function controller(pendingPresentation = false, quantizedScroll = false) {
+function controller(pendingPresentation = false, quantizedScroll = false, platform = 'APP-HARMONY') {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
   const source = full.slice(full.indexOf('let bottomScrollVersion'), full.indexOf('\n\tfunction clearTimer'))
-    .replace(/\/\/ #ifdef MP(?:-WEIXIN)?\b[\s\S]*?\/\/ #endif/g, '')
+    .replace(/\/\/ #ifdef (.+)\n([\s\S]*?)\/\/ #endif/g, (_, condition, body) =>
+      condition.split(' || ').includes(platform) ? body : '')
     + full.slice(full.indexOf('\twatch(state,'), full.indexOf('\n\tfunction resetScrollStateForEmptyChat'));
   const message = { _id: 'm', from_uid: 'uni-ai', body: 'initial', rendered: pendingPresentation };
   const msgList = { value: [{ _id: 'user', from_uid: 'user' }, message] };
@@ -26,7 +27,7 @@ function controller(pendingPresentation = false, quantizedScroll = false) {
   const idleTimers = new Map();
   let frameId = 0, frameTime = 0;
   const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) +
-    '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, wakeIdleBottomFollow, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
+    '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, wakeIdleBottomFollow: typeof wakeIdleBottomFollow === "function" ? wakeIdleBottomFollow : undefined, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
     viewDisposed: false, chatActiveId, scrollTop, currentScrollTop: 0,
     scrollDiagnostic() {}, SCROLL_DIAGNOSTICS_ENABLED: false,
     uniAi, displayStates: new Map([['m', display]]),
@@ -389,8 +390,8 @@ test('default follow keeps a third-screen buffer and settles smoothly only after
   }
 });
 
-test('completion follows a late height change after first reaching the bottom', () => {
-  const api = controller();
+test('iOS completion follows a late height change after first reaching the bottom', () => {
+  const api = controller(false, true, 'APP-IOS');
   try {
     api.layout.height = 3500;
     api.setState('processing');
@@ -408,6 +409,24 @@ test('completion follows a late height change after first reaching the bottom', 
     api.layout.height += 100;
     api.frames(100);
     assert.ok(Math.abs(api.layout.top - 3104) <= 1);
+  } finally { api.cancelBottomScroll(); }
+});
+
+test('iOS releases the streaming buffer before final presentation is ready', () => {
+  const api = controller(true, true, 'APP-IOS');
+  try {
+    api.layout.height = 3500;
+    api.setState('processing');
+    api.frames(160);
+    assert.ok(api.layout.top < 2900);
+
+    api.setState('completed');
+    api.frames(160);
+    assert.ok(Math.abs(api.layout.top - 3000) <= 1);
+
+    api.layout.height += 18;
+    api.frames(160);
+    assert.ok(Math.abs(api.layout.top - 3018) <= 1);
   } finally { api.cancelBottomScroll(); }
 });
 

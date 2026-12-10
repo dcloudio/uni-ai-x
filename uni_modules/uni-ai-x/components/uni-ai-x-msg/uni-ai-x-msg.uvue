@@ -218,10 +218,8 @@
 		uniAi.answerQuestion(msg.value)
 	}
 
-	const toolbarDelayReady = ref<boolean>(false)
-	let toolbarDelayTimer = 0
-	let toolbarDelayVersion = 0
 	const isToolbarSegment = computed<boolean>(() => props.toolbar || parts.value.some((part: AiMsgRenderPart): boolean => part.kind == 'toolbar'))
+	// #ifndef APP-IOS
 	const toolbarPresentationStamp = computed<string>(() => {
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		return uniAiMdStreamGetRevision(msg.value._id).toString() + ':' + uniAiMdStreamIsSettled(msg.value._id).toString()
@@ -240,6 +238,19 @@
 		// #endif
 		return true
 	})
+	// #endif
+	// #ifdef APP-IOS
+	const shouldShowToolBar = computed<boolean>(() => {
+		calendarConfirmationRevision.value
+		return messageToolBarVisible.value && msg.value.toolConfirmation == null
+			&& !parts.value.some((part: AiMsgRenderPart): boolean => part.kind == 'toolbar' && part.ready == false)
+			&& (!isLastAiMsg.value || (state.value != 'processing' && (msg.value.toolStatus ?? '').length == 0))
+	})
+	// #endif
+	// #ifndef APP-IOS
+	const toolbarDelayReady = ref<boolean>(false)
+	let toolbarDelayTimer = 0
+	let toolbarDelayVersion = 0
 	// Watch content directly, without serializing the message or Markdown AST.
 	watch(() => {
 		// Only the toolbar row subscribes to streaming content and task revisions.
@@ -276,11 +287,11 @@
 		toolbarDelayVersion += 1
 		if (toolbarDelayTimer != 0) clearTimeout(toolbarDelayTimer)
 	})
-
 	const shouldShowToolBar = computed<boolean>(() => {
 		calendarConfirmationRevision.value
 		return !parts.value.some((part: AiMsgRenderPart): boolean => part.kind == 'toolbar' && part.ready == false) && msg.value.toolConfirmation == null && messageToolBarVisible.value && toolbarDelayReady.value && (!isLastAiMsg.value || state.value == 'stop' || (state.value != 'processing' && (msg.value.rendered || msg.value.error_msg != null || (msg.value.toolResultText ?? '').length > 0)))
 	})
+	// #endif
 
 	// A zero-height pending row can be recycled before its quiet-period timer fires.
 	// Reserve the final toolbar height so readiness does not depend on list visibility.
