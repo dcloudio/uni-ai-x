@@ -8,35 +8,110 @@ import * as uniAiWorkerRuntime from '@/uni_modules/uni-ai-x'
 // #endif
 
 // #ifdef APP-IOS
-import { requestIosStorageWork } from './ios-storage-worker.uts'
+let iosStorageQueue = Promise.resolve()
+
+function queueIosStorage<T>(operation: () => Promise<T>): Promise<T> {
+	const task = iosStorageQueue.then(operation)
+	iosStorageQueue = task.then(() => {}, () => {})
+	return task
+}
+
+function readIosStorage(key: string): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		uni.getStorage({
+			key,
+			success: result => resolve(result.data as string),
+			fail: error => {
+				if (error.errMsg.includes('data not found')) resolve('')
+				else reject(new Error(error.errMsg))
+			}
+		})
+	})
+}
+
+function writeIosStorage(key: string, data: string): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		uni.setStorage({ key, data, success: () => resolve(), fail: error => reject(new Error(error.errMsg)) })
+	})
+}
+
+function removeIosStorage(key: string): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		uni.removeStorage({ key, success: () => resolve(), fail: error => {
+			if (error.errMsg.includes('data not found')) resolve()
+			else reject(new Error(error.errMsg))
+		} })
+	})
+}
+
+function queueIosWrite(operation: () => Promise<void>, receive: (ok: boolean) => void) {
+	queueIosStorage(async () => {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				await operation()
+				return
+			} catch (error) {
+				if (attempt >= 2) throw error
+				await new Promise<void>((resolve) => { setTimeout(() => resolve(), 100 * (attempt + 1)) })
+			}
+		}
+	}).then(() => receive(true), () => receive(false))
+}
+
+async function readIosChatIds(chatId: string): Promise<string[]> {
+	const raw = await readIosStorage(STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + chatId + '-msgIds')
+	return raw.length == 0 ? [] as string[] : JSON.parse<string[]>(raw) ?? [] as string[]
+}
 
 function readAndroidChatList(receive: (result: UTSJSONObject[] | null) => void) {
-	requestIosStorageWork({ action: 'read-storage', key: 'uni-ai-chatList' } as UTSJSONObject, (result: UTSJSONObject) => {
-		receive(result['ok'] == true ? ((result['value'] as UTSJSONObject[] | null) ?? []) : null)
-	})
+	queueIosStorage(async () => {
+		const raw = await readIosStorage(STORAGE_KEYS.CHAT_LIST)
+		return raw.length == 0 ? [] as UTSJSONObject[] : JSON.parse<UTSJSONObject[]>(raw) ?? [] as UTSJSONObject[]
+	}).then(result => receive(result), () => receive(null))
 }
 
 function readAndroidChatMessages(chatId: string, receive: (result: UTSJSONObject[] | null) => void) {
-	requestIosStorageWork({ action: 'history', chatId: chatId } as UTSJSONObject, (result: UTSJSONObject) => {
-		receive(result['messages'] as UTSJSONObject[] | null)
-	})
+	queueIosStorage(async () => {
+		const ids = await readIosChatIds(chatId)
+		const messages: UTSJSONObject[] = []
+		for (const id of ids) {
+			const raw = await readIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id)
+			if (raw.length == 0) continue
+			const message = JSON.parse<UTSJSONObject>(raw)
+			if (message == null) continue
+			const msg = migrateLegacyMessage(message as MsgItem)
+			msg.uniAiMdRevision = 0
+			if (msg.from_uid == 'uni-ai' && msg.body.length > 0) msg.rendered = true
+			messages.push(msg as UTSJSONObject)
+		}
+		messages.sort((a: UTSJSONObject, b: UTSJSONObject): number => (a['create_time'] as number) - (b['create_time'] as number))
+		return messages
+	}).then(result => receive(result), () => receive(null))
 }
 
 function writeAndroidStorageBatch(entries: UTSJSONObject[], receive: (ok: boolean) => void) {
-	requestIosStorageWork({ action: 'write-batch', entries: entries } as UTSJSONObject, (result: UTSJSONObject) => {
-		receive(result['ok'] == true)
-	})
-}
-
-function saveAndroidMessageInBackground(key: string, message: UTSJSONObject, receive: (ok: boolean) => void) {
-	writeAndroidStorageBatch([{ key: key, data: message } as UTSJSONObject], receive)
+	queueIosWrite(async () => {
+		for (const entry of entries) await writeIosStorage(entry['key'] as string, JSON.stringify(entry['data']))
+	}, receive)
 }
 
 function mutateAndroidChatMessages(chatId: string, additions: UTSJSONObject[], removed: string[], deleteAll: boolean, receive: (ok: boolean) => void) {
-	const request = deleteAll ? { action: 'remove-chat', chatId: chatId } as UTSJSONObject
-		: additions.length > 0 ? { action: 'add-message', message: additions[0] } as UTSJSONObject
-		: { action: 'remove-messages', chatId: chatId, messageIds: removed } as UTSJSONObject
-	requestIosStorageWork(request, (result: UTSJSONObject) => { receive(result['ok'] == true) })
+	queueIosWrite(async () => {
+		const indexKey = STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + chatId + '-msgIds'
+		const ids = await readIosChatIds(chatId)
+		const deletions = deleteAll ? ids : removed
+		for (const id of deletions) await removeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id)
+		if (deleteAll) {
+			await removeIosStorage(indexKey)
+			return
+		}
+		for (const message of additions) {
+			const id = message['_id'] as string
+			await writeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id, JSON.stringify(message))
+			if (!ids.includes(id)) ids.push(id)
+		}
+		await writeIosStorage(indexKey, JSON.stringify(ids.filter((id: string): boolean => !removed.includes(id))))
+	}, receive)
 }
 // #endif
 
@@ -185,9 +260,6 @@ export class StorageManager {
 		// #ifdef APP-ANDROID || APP-IOS
 		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatList(resolve) })
 		if (pendingChatList != null) return pendingChatList!.slice()
-		// #ifdef APP-IOS
-		if (result == null) return this.getChatList()
-		// #endif
 		if (result == null) throw new Error('读取会话列表失败')
 		return result as AiChat[]
 		// #endif
@@ -216,9 +288,6 @@ export class StorageManager {
 		const revision = storageRevision
 		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatMessages(chatId, resolve) })
 		if (revision != storageRevision) return await this.getChatMessagesAsync(chatId)
-		// #ifdef APP-IOS
-		if (result == null) return this.getChatMessages(chatId)
-		// #endif
 		if (result == null) throw new Error('读取会话消息失败')
 		return (result as MsgItem[]).map((message: MsgItem): MsgItem => {
 			const pending = pendingWrites.get(message._id)
@@ -240,7 +309,14 @@ export class StorageManager {
 		const isCurrent = (): boolean => pendingWrites.get(message._id) == snapshot && !removedMessages.has(message._id) && !removedChats.has(message.chat_id)
 		const attempt = () => {
 			if (!isCurrent()) return
+			// #ifdef APP-IOS
+			queueIosWrite(async () => {
+				if (isCurrent()) await writeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + message._id, serializeMessage(snapshot))
+			}, receive)
+			// #endif
+			// #ifdef APP-ANDROID
 			saveAndroidMessageInBackground(STORAGE_KEYS.MSG_CONTENT_PREFIX + message._id, snapshot as UTSJSONObject, receive)
+			// #endif
 		}
 		const receive = (ok: boolean) => {
 			if (!isCurrent()) return
@@ -450,6 +526,15 @@ export class StorageManager {
 			console.error(`追加会话 ${chatId} 消息ID列表失败:`, error)
 			return false
 		}
+	}
+	async appendChatMessagesAsync(chatId: string, messages: MsgItem[]): Promise<boolean> {
+		// #ifdef APP-IOS
+		const additions = messages.map((message: MsgItem): UTSJSONObject => snapshotMessage(message) as UTSJSONObject)
+		return await new Promise<boolean>((resolve) => { mutateAndroidChatMessages(chatId, additions, [], false, resolve) })
+		// #endif
+		// #ifndef APP-IOS
+		return this.appendChatMessages(chatId, messages)
+		// #endif
 	}
 	updateMessage(message: MsgItem): boolean {
 		return this.saveMessage(message._id, message)

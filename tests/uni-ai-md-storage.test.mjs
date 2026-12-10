@@ -33,3 +33,32 @@ test('Web retains its cmark render snapshot', () => {
   const { serializeMessage } = loadUts('uni_modules/uni-ai-x/sdk/storage-manager.uts', ['serializeMessage'], {}, ['WEB']);
   assert.deepEqual(JSON.parse(serializeMessage(message())), message());
 });
+
+test('iOS queues async message persistence and history reads in order', async () => {
+  const data = new Map();
+  const writes = [];
+  const { StorageManager } = loadUts('uni_modules/uni-ai-x/sdk/storage-manager.uts', ['StorageManager'], {
+    uni: {
+      getStorage({ key, success, fail }) {
+        queueMicrotask(() => data.has(key) ? success({ data: data.get(key) }) : fail({ errMsg: 'getStorage:fail data not found' }));
+      },
+      setStorage({ key, data: value, success }) {
+        writes.push(key);
+        queueMicrotask(() => { data.set(key, value); success(); });
+      },
+      removeStorage({ key, success }) {
+        queueMicrotask(() => { data.delete(key); success(); });
+      },
+    }, setTimeout, console,
+  }, ['APP', 'APP-IOS']);
+  const storage = new StorageManager();
+  storage.addMessageInBackground(message());
+  storage.updateStreamingMessage({ ...message(), body: 'obsolete' });
+  storage.updateStreamingMessage({ ...message(), body: 'final' });
+  assert.equal(writes.length, 0);
+  assert.equal((await storage.getChatMessagesAsync('c'))[0].body, 'final');
+  assert.deepEqual(writes, ['uni-ai-msg-m', 'uni-ai-chat-c-msgIds', 'uni-ai-msg-m']);
+  storage.removeMessagesInBackground('c', ['m']);
+  assert.equal((await storage.getChatMessagesAsync('c')).length, 0);
+  assert.equal(data.has('uni-ai-msg-m'), false);
+});

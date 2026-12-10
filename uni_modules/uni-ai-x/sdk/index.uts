@@ -328,7 +328,7 @@ class UniAi {
 		return clonedMessages
 	}
 
-	expandCurrentChatForStress(targetRounds: number): string {
+	async expandCurrentChatForStress(targetRounds: number): Promise<string> {
 		const chat = this.currentChat
 		if (chat == null) return '当前没有可复制的会话'
 		if (chat.state == 'processing') return '请等待当前流式输出完成'
@@ -341,7 +341,7 @@ class UniAi {
 			const cloned = this.cloneMessagesForStress(sourceMessages, chat.id, 'stress_round_' + round.toString())
 			for (let index = 0; index < cloned.length; index++) appendedMessages.push(cloned[index])
 		}
-		if (!this.storageManager.appendChatMessages(chat.id, appendedMessages)) return '写入 Storage 失败'
+		if (!await this.storageManager.appendChatMessagesAsync(chat.id, appendedMessages)) return '写入 Storage 失败'
 		chat.msgList.push(...appendedMessages)
 		chat.msgList.forEach((msg: MsgItem) => { this.prepareMessagePresentation(msg) })
 		chat.update_time = Date.now()
@@ -349,7 +349,7 @@ class UniAi {
 		return ''
 	}
 
-	copyLastMessageForStress(count: number, selectedTypes: string[] = ['标题', '长文', '引用', '列表', '表格', '代码', 'SVG']): string {
+	async copyLastMessageForStress(count: number, selectedTypes: string[] = ['标题', '长文', '引用', '列表', '表格', '代码', 'SVG']): Promise<string> {
 		const chat = this.currentChat
 		const message = this.lastAiMsg ?? {
 			_id: 'stress-template', body: '', from_uid: 'uni-ai', state: 0,
@@ -378,7 +378,7 @@ class UniAi {
 			copied[0].rendered = true
 			copiedMessages.push(copied[0])
 		}
-		if (!this.storageManager.appendChatMessages(chat.id, copiedMessages)) return '写入 Storage 失败'
+		if (!await this.storageManager.appendChatMessagesAsync(chat.id, copiedMessages)) return '写入 Storage 失败'
 		chat.msgList.push(...copiedMessages)
 		chat.msgList.forEach((msg: MsgItem) => { this.prepareMessagePresentation(msg) })
 		chat.update_time = Date.now()
@@ -814,8 +814,15 @@ class UniAi {
 		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
 		refreshMessagePresentation(msg, uiTheme.value)
 		// #endif
+		// #ifdef APP-IOS
+		if (this.pendingMsgSave?._id != msg._id) this.flushMsg2Storage()
+		this.pendingMsgSave = msg
+		if (this.sM2STimer != 0) return
+		// #endif
+		// #ifndef APP-IOS
 		this.clearPendingMsgSave()
 		this.pendingMsgSave = msg
+		// #endif
 		this.sM2STimer = setTimeout(() => {
 			this.sM2STimer = 0
 			const pending = this.pendingMsgSave
