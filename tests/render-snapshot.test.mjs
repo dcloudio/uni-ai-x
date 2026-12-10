@@ -457,7 +457,7 @@ test('background message writes, history and deletion preserve FIFO order and re
 });
 
 
-test('worker failure preserves delivered blocks, appends full source, and settles without retry', async () => {
+test('worker failure preserves delivered blocks and shows a terminal rendering error', async () => {
   const api = store();
   await api.uniAiMdStreamBindMessage({ _id: 'failed', from_uid: 'uni-ai', body: 'complete source' }, () => {});
   api.uniAiMdStreamApply('failed', [{ op: 3, kind: 'html', content: '<p>first</p>', index: 0 }]);
@@ -471,17 +471,19 @@ test('worker failure preserves delivered blocks, appends full source, and settle
   const blocks = api.uniAiMdStreamGetBlocks('failed');
   assert.equal(blocks.length, 2);
   assert.equal(blocks[0].html, '<p>first</p>');
-  assert.ok(blocks[1].text.endsWith('complete source'));
+  assert.equal(blocks[1].kind, 'render-error');
+  assert.equal(blocks[1].text, '');
   assert.equal(api.uniAiMdStreamIsSettled('failed'), true);
   assert.equal(api.preparations.length, 1);
   assert.equal(api.work.length, 0, 'failed presentations are never persisted as final snapshots');
   const otherRevision = api.uniAiMdStreamGetRevision('other');
   api.uniAiMdStreamSetContext('failed', 'complete source plus later text', []);
-  assert.ok(api.uniAiMdStreamGetBlocks('failed').at(-1).text.endsWith('plus later text'));
+  assert.equal(api.uniAiMdStreamGetBlocks('failed').at(-1).kind, 'render-error');
+  assert.equal(api.uniAiMdStreamGetBlocks('failed').at(-1).text, '');
   assert.equal(api.uniAiMdStreamGetRevision('other'), otherRevision);
 });
 
-test('worker failure before the first block still displays body arriving later', async () => {
+test('worker failure before the first block keeps the rendering error when body arrives later', async () => {
   const api = store();
   await api.uniAiMdStreamBindMessage({ _id: 'empty-failure', from_uid: 'uni-ai', body: '' }, () => {});
   api.uniAiMdStreamApply('empty-failure', [{ op: 3, kind: 'html', content: '', index: 0 }]);
@@ -489,7 +491,8 @@ test('worker failure before the first block still displays body arriving later',
   api.preparations[0].callback({ action: 'error' });
   api.uniAiMdStreamSetContext('empty-failure', 'later source', []);
   api.uniAiMdStreamMarkComplete('empty-failure');
-  assert.equal(api.uniAiMdStreamGetBlocks('empty-failure')[0].text, 'later source');
+  assert.equal(api.uniAiMdStreamGetBlocks('empty-failure')[0].kind, 'render-error');
+  assert.equal(api.uniAiMdStreamGetBlocks('empty-failure')[0].text, '');
   assert.equal(api.uniAiMdStreamIsSettled('empty-failure'), true);
 });
 
