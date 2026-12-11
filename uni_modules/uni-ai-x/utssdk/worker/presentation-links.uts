@@ -90,7 +90,12 @@ export function linkSearchCitations(html: string, sources: number[]): string {
 	while (cursor < html.length) {
 		if (html.charAt(cursor) != '<') {
 			let end = html.indexOf('<', cursor)
+			// #ifdef APP-ANDROID
+			if (end < 0) end = html.length
+			// #endif
+			// #ifndef APP-ANDROID
 			if (end < 0) end = Number(html.length)
+			// #endif
 			const text = html.slice(cursor, end)
 			result += excluded.length > 0 ? text : linkTextReferences(text, sources)
 			cursor = end
@@ -98,7 +103,12 @@ export function linkSearchCitations(html: string, sources: number[]): string {
 		}
 		if (html.slice(cursor, cursor + 4) == '<!--') {
 			const close = html.indexOf('-->', cursor + 4)
+			// #ifdef APP-ANDROID
+			const end = close < 0 ? html.length : close + 3
+			// #endif
+			// #ifndef APP-ANDROID
 			const end = close < 0 ? Number(html.length) : close + 3
+			// #endif
 			result += html.slice(cursor, end)
 			cursor = end
 			continue

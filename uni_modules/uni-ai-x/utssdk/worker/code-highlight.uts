@@ -148,7 +148,12 @@ function tokensForLine(source: string, parsed: ILineTokens | null): MarkdownToke
 	const tokens = [] as MarkdownToken[]
 	let cursor = 0
 	parsed?.tokens.forEach((token) => {
+		// #ifdef APP-ANDROID
+		const length = source.length
+		// #endif
+		// #ifndef APP-ANDROID
 		const length = Number(source.length)
+		// #endif
 		const start = Math.max(cursor, Math.min(token.startIndex, length))
 		const end = Math.max(0, Math.min(token.endIndex, length))
 		if (start >= end) return
@@ -212,7 +217,12 @@ function incrementalStart(active: CodeHighlightSession, sourceLines: string[]): 
 	for (let i = 0; i < active.source.length; i++) {
 		if (active.source[i] != sourceLines[i]) return 0
 	}
+	// #ifdef APP-ANDROID
+	return active.source.length
+	// #endif
+	// #ifndef APP-ANDROID
 	return Number(active.source.length)
+	// #endif
 }
 
 function updateSessionLines(active: CodeHighlightSession, sourceLines: string[], start: number, parsed: ILineTokens[]): MarkdownToken[][] {

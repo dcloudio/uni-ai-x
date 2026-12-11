@@ -226,7 +226,12 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 						text: line.text, html: line.html
 					} as UTSJSONObject)),
 					codeHtml: codePatch.html, codeHtmlPrefix: codePatch.prefixLength,
+					// #ifdef APP-ANDROID
+					codeContentHeight: (Math.max(1, lines.length) * 22).toString() + 'px',
+					// #endif
+					// #ifndef APP-ANDROID
 					codeContentHeight: (Math.max(1, Number(lines.length)) * 22).toString() + 'px',
+					// #endif
 					codeHeight: source.codeHeight ?? '', table: source.table ?? null, math: source.math ?? null,
 					codeHighlightedText: source.codeHighlightedText ?? '',
 					level: source.level, indent: source.indent, marker: source.marker, quoteDepth: source.quoteDepth,
