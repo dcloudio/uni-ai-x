@@ -496,7 +496,7 @@ export function parseCodeText(parseCodeTextCallBack: ParseCodeTextCallBack, code
 						// measureCodePerformance('parseCodeText', startedAt, language)
 					})
 				});
-			}).catch((error) => {
+			}).catch((error: any) => {
 				const res: ParseCodeTextRes = { lines: [], language: language, error: (JSON.stringify(error) ?? 'Unknown error') }
 				runOnDispatcher('main', () => {
 					parseCodeTextCallBack(res)
