@@ -844,7 +844,7 @@
 				if (state.value == 'completed') minimumStep = 1
 				// #endif
 				const step = Math.min(remaining, Math.max(minimumStep, bottomFollowSpeed * seconds))
-				scrollTop.value = top + step
+				list.scrollTop = top + step
 			} else {
 				bottomFollowSpeed = 0
 			}
