@@ -5,7 +5,7 @@
 			<uni-ai-icon name="copy-outline" size="20" :color="toolBarIconColor" />
 		</view>
 		<uni-ai-speech-output v-if="canSpeak && msg.from_uid == 'uni-ai' && msg.body.length > 0" :messageId="msg._id" :text="msg.body" :enabled="props.visible" />
-		<view class="uni-ai-tool-bar-btn uni-ai-tool-bar-retry" :style="toolBarButtonStyle + 'margin-left:auto;margin-right:0;'" @click="loop" v-if="msg.from_uid == 'uni-ai' && isLastAiMsg && !isWeatherToolError">
+		<view class="uni-ai-tool-bar-btn uni-ai-tool-bar-retry" :style="toolBarButtonStyle" @click="loop" v-if="msg.from_uid == 'uni-ai' && isLastAiMsg && !isWeatherToolError">
 			<uni-ai-icon name="refresh-outline" size="20" :color="toolBarIconColor" />
 		</view>
 
@@ -102,6 +102,11 @@
 	.uni-ai-tool-bar {
 		width: 100%;
 		flex-direction: row;
+	}
+
+	.uni-ai-tool-bar-retry {
+		// Together with the preceding button's 4px right margin.
+		margin-left: 4px;
 	}
 
 	.uni-ai-tool-bar-btn {
