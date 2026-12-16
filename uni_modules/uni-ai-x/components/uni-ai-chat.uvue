@@ -25,7 +25,7 @@
 				</view>
 				<list-view v-if="msgList.length > 0" :key="chatActiveId" direction="vertical" class="chat-box-msg-list" :scroll-top="scrollTop" id="msg-list"
 					:initial-scroll-bottom="state != 'processing'" :style="{ opacity: initialPositioning ? 0 : 1 }"
-					:scroll-with-animation="false" @scroll="onScroll" @scrollend="setIsInScrollBottom" @touchstart="cancelBottomScroll" @touchend="setIsInScrollBottom"
+					:scroll-with-animation="scrollWithAnimation" @scroll="onScroll" @scrollend="setIsInScrollBottom" @touchstart="cancelBottomScroll" @touchend="setIsInScrollBottom"
 				>
 					<list-item v-for="renderItem in renderItemList" :key="renderItem.key" :id="renderItem.id" @longpress="onlongTapMsg(renderItem.msg)" :type="renderItem.itemType">
 						<uni-ai-x-msg v-if="renderItem.isAi" :msg="renderItem.msg" :parts="renderItem.parts" :toolbar="renderItem.toolbar ?? false"
@@ -38,8 +38,8 @@
 				<loading v-if="showPendingLoading && pendingSpinnerVisible" class="chat-box-pending-loading" :style="pendingSpinnerStyle" :paused="false" />
 				<!-- #endif -->
 
-				<view v-if="msgList.length > 0 && showScrollToBottom" class="chat-box-scroll-to-bottom" :style="{bottom: '10px'}" @click="resumeBottomFollow">
-					<uni-ai-icon name="chevron-down-outline" size="15" color="var(--text-secondary)" />
+				<view v-if="msgList.length > 0 && (scrollHasOverflow || state == 'processing')" class="chat-box-scroll-to-bottom" :style="{bottom: '10px'}" @click="onScrollButtonClick">
+					<uni-ai-icon :name="scrollHasOverflow && scrollInBottom ? 'chevron-up-outline' : 'chevron-down-outline'" size="15" color="var(--text-secondary)" />
 				</view>
 			</view>
 			<!-- 发测包禁用压测面板，保留欢迎页 Markdown 示例。 -->
@@ -120,9 +120,10 @@
 	}>()
 	
 	const scrollTop = ref<number>(0)
+	const scrollWithAnimation = ref<boolean>(false)
 	let currentScrollTop = 0
 	const scrollInBottom = ref<boolean>(true)
-	const showScrollToBottom = ref<boolean>(false)
+	const scrollHasOverflow = ref<boolean>(false)
 	const scrolling = ref<boolean>(false)
 	// #ifdef MP-WEIXIN
 	const chatInstance = getCurrentInstance()!.proxy!
@@ -735,6 +736,7 @@
 	let bottomScrollVersion = 0
 	let bottomFollowEnabled = false
 	let followChatId = ''
+	let markdownDemoChatId = ''
 	// #ifdef MP-WEIXIN
 	let bottomFollowTimer = 0
 	let bottomFollowBusy = false
@@ -769,6 +771,7 @@
 	function cancelBottomScroll() {
 		bottomScrollVersion += 1
 		bottomFollowEnabled = false
+		scrollWithAnimation.value = false
 		// #ifdef MP-WEIXIN
 		if (bottomFollowTimer != 0) clearInterval(bottomFollowTimer)
 		bottomFollowTimer = 0
@@ -895,36 +898,56 @@
 		// #endif
 	}
 
-	function resumeBottomFollow() {
-		if (followChatId == chatActiveId.value
-			&& (state.value == 'processing' || state.value == 'completed')) {
+	async function onScrollButtonClick() {
+		const chatId = chatActiveId.value
+		const toTop = scrollHasOverflow.value && scrollInBottom.value
+		if (!toTop && state.value == 'processing') {
+			if (bottomFollowEnabled) return
+			cancelBottomScroll()
+			followChatId = chatId
 			startBottomFollow()
 			return
 		}
-		scrollToLastMsg()
+
+		cancelBottomScroll()
+		const version = bottomScrollVersion
+		scrollTop.value = currentScrollTop
+		await nextTick()
+		if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+		scrollWithAnimation.value = state.value != 'processing'
+		await nextTick()
+		if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+		if (toTop) {
+			scrollTop.value = 0
+		} else {
+			await scrollToLastMsg(false, true)
+		}
 	}
 
 	function onComposerScrollRequest() {
 		// Focus/keyboard events must neither bypass the buffer nor resume an interrupted reply.
-		if (followChatId == chatActiveId.value) return
+		if (state.value == 'processing' || followChatId == chatActiveId.value) return
+		cancelBottomScroll()
 		scrollToLastMsg()
 	}
 
 	async function positionSentUserMessage(messageId: string) {
 		const chatId = chatActiveId.value
+		const version = bottomScrollVersion
 		// The processing-state watcher first installs the output follow controller.
 		// Wait for that flush and the user's list-item before issuing the one-off jump.
 		await nextTick()
-		if (viewDisposed || chatActiveId.value != chatId || lastUserMessageId.value != messageId) return
+		if (viewDisposed || version != bottomScrollVersion || chatActiveId.value != chatId || lastUserMessageId.value != messageId) return
 		await scrollToLastMsg(true)
 	}
 
-	async function scrollToLastMsg(forceBottom: boolean = false) {
+	async function scrollToLastMsg(forceBottom: boolean = false, animate: boolean = false) {
 		bottomScrollVersion += 1
 		const version = bottomScrollVersion
 		const chatId = chatActiveId.value
 		let bottomChecks = 0
 		let positioned = false
+		let lastAnimatedCommandAt = 0
 		const targetMessage = uniAi.lastAiMsg
 		const targetBody = targetMessage?.body ?? ''
 		const waitForPreparedReply = targetMessage?.rendered == true
@@ -987,15 +1010,20 @@
 				(displayStates.get(targetMessage!._id)?.final == null || streamRowLimit.value < allRenderItems.value.length)
 			bottomChecks = remaining <= 1 && !presentationPending ? bottomChecks + 1 : 0
 			if (bottomChecks >= 2) break
-			if (remaining > 1) {
+			// Let the native animation settle before correcting a virtual list's height.
+			const canSetScrollTop = !animate || lastAnimatedCommandAt == 0 ||
+				(!scrolling.value && Date.now() - lastAnimatedCommandAt >= 300)
+			if (remaining > 1 && canSetScrollTop) {
 				scrollTop.value = top
 				await nextTick()
 				if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
 				scrollTop.value = top + (buffered ? Math.min(remaining, Math.max(1, remaining * (1 - Math.exp(-80 / 60)))) : remaining)
+				if (animate) lastAnimatedCommandAt = Date.now()
 			}
 			positioned = true
 			await new Promise<void>((resolve) => { setTimeout(() => { resolve() }, presentationPending ? 50 : 16) })
 		}
+		if (animate && version == bottomScrollVersion && chatId == chatActiveId.value) scrollWithAnimation.value = false
 		setIsInScrollBottom()
 	}
 
@@ -1011,8 +1039,11 @@
 			// Opening an already streaming conversation is navigation, not a new send.
 			if (enteredStreamingChat) return
 			cancelBottomScroll()
-			followChatId = chatActiveId.value
-			startBottomFollow()
+			followChatId = ''
+			if (markdownDemoChatId == chatActiveId.value) {
+				followChatId = chatActiveId.value
+				startBottomFollow()
+			}
 			return
 		}
 		enteredStreamingChat = false
@@ -1031,7 +1062,7 @@
 		return ''
 	})
 	watch(lastUserMessageId, async (messageId: string) => {
-		if (messageId.length == 0 || state.value != 'processing' || enteredStreamingChat) return
+		if (markdownDemoChatId != chatActiveId.value || messageId.length == 0 || state.value != 'processing' || enteredStreamingChat) return
 		await positionSentUserMessage(messageId)
 	}, { flush: 'post' })
 
@@ -1041,11 +1072,7 @@
 		currentScrollTop = 0
 		scrollTop.value = 0
 		scrollInBottom.value = true
-		showScrollToBottom.value = false
-	}
-	
-	function syncScrollToBottomBtn() {
-		showScrollToBottom.value = msgList.value.length > 0 && !scrollInBottom.value
+		scrollHasOverflow.value = false
 	}
 
 	function updateScrollInBottom() {
@@ -1063,7 +1090,7 @@
 				if (list == null || bottom == null) return
 				const diff = (bottom.bottom ?? 0) - (list.bottom ?? 0)
 				scrollInBottom.value = diff <= 1
-				syncScrollToBottomBtn()
+				scrollHasOverflow.value = diff + currentScrollTop > 1
 			})
 		})
 		// #endif
@@ -1071,12 +1098,9 @@
 		nextTick(() => {
 			const scrollList = uni.getElementById('msg-list')
 			if (scrollList != null) {
-				const diff: number = scrollList.scrollHeight - scrollList.scrollTop - scrollList.offsetHeight
-				const isInBottom = diff <= 1
-				if (scrollInBottom.value != isInBottom) {
-					scrollInBottom.value = isInBottom
-				}
-				syncScrollToBottomBtn()
+				const scrollRange = scrollList.scrollHeight - scrollList.getBoundingClientRect().height
+				scrollInBottom.value = scrollRange - scrollList.scrollTop <= 1
+				scrollHasOverflow.value = scrollRange > 1
 			}
 		})
 		// #endif
@@ -1105,7 +1129,7 @@
 		currentScrollTop = 0
 		scrollTop.value = 0
 		scrollInBottom.value = true
-		showScrollToBottom.value = false
+		scrollHasOverflow.value = false
 		nextTick(() => {
 			if (lastMsg.value != null) lastMsg.value.rendered = true
 			if (msgList.value.length > 0) {
@@ -1256,12 +1280,17 @@
 		if (state.value == 'processing') return
 		cancelBottomScroll()
 		followChatId = ''
+		markdownDemoChatId = chatActiveId.value
 		try {
 			await runFullMarkdownDemo()
 		} catch (error) {
 			cancelBottomScroll()
 			followChatId = ''
 			console.error('[uni-ai-x][Markdown示例] 运行失败', error)
+		} finally {
+			// The demo runner is installed before streaming, and sendMsg returns after starting it.
+			await nextTick()
+			markdownDemoChatId = ''
 		}
 	}
 	type WelcomePrompt = {
@@ -1299,7 +1328,9 @@
 	// #ifdef WEB
 	let webScrollBox: HTMLElement | null = null
 	// Desktop scrolling does not emit touchstart. Keep interruption local to this chat.
-	function interruptWebFollow() {
+	function interruptWebFollow(event: Event) {
+		const target = event.target as HTMLElement | null
+		if (target?.closest('#msg-list') == null) return
 		cancelBottomScroll()
 	}
 	// #endif

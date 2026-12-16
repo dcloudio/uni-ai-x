@@ -15,10 +15,19 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
   const display = { final: pendingPresentation ? null : {} };
   const layout = { height: 1000, top: 0 }, chatActiveId = { value: 'chat' };
   const commands = [];
-  const scrollTop = { set value(top) {
+  const reactiveCommands = [];
+  const animatedCommands = [];
+  const scrollWithAnimation = { value: false };
+  const scrollHasOverflow = { value: true }, scrollInBottom = { value: false };
+  function setTop(top) {
+    if (scrollWithAnimation.value && top !== layout.top) animatedCommands.push(top);
     commands.push(top); layout.top = quantizedScroll ? Math.round(top * 3.5) / 3.5 : top;
     // The first jump mounts virtual items whose true height exceeds the estimate.
     if (top >= 500 && layout.height === 1000) layout.height = 3000;
+  }
+  const scrollTop = { set value(top) {
+    reactiveCommands.push(top);
+    setTop(top);
   } };
   const uniAi = { lastAiMsg: message };
   const state = { value: 'processing' };
@@ -27,8 +36,9 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
   const idleTimers = new Map();
   let frameId = 0, frameTime = 0;
   const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) +
-    '\nreturn { scrollToLastMsg, cancelBottomScroll, resumeBottomFollow, wakeIdleBottomFollow: typeof wakeIdleBottomFollow === "function" ? wakeIdleBottomFollow : undefined, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; } }; })()', {
-    viewDisposed: false, chatActiveId, scrollTop, currentScrollTop: 0,
+    '\nreturn { scrollToLastMsg, cancelBottomScroll, onScrollButtonClick, wakeIdleBottomFollow: typeof wakeIdleBottomFollow === "function" ? wakeIdleBottomFollow : undefined, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; }, startDemo() { markdownDemoChatId = chatActiveId.value; } }; })()', {
+    viewDisposed: false, chatActiveId, scrollTop, scrollWithAnimation, scrollHasOverflow, scrollInBottom,
+    scrolling: { value: false }, get currentScrollTop() { return layout.top; },
     scrollDiagnostic() {}, SCROLL_DIAGNOSTICS_ENABLED: false,
     uniAi, displayStates: new Map([['m', display]]),
     msgList, state, streamRowLimit: { value: 0 }, allRenderItems: { value: [] },
@@ -49,9 +59,10 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
     requestAnimationFrame: callback => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: id => frames.delete(id),
     uni: { getElementById: () => ({ get scrollHeight() { return layout.height; },
-      get scrollTop() { return layout.top; }, getBoundingClientRect: () => ({ height: 500 }) }) },
+      get scrollTop() { return layout.top; }, set scrollTop(top) { setTop(top); },
+      getBoundingClientRect: () => ({ height: 500 }) }) },
   });
-  return { ...api, layout, chatActiveId, commands, message, display, uniAi,
+  return { ...api, layout, chatActiveId, commands, reactiveCommands, animatedCommands, scrollInBottom, message, display, uniAi,
     frames(count) {
       for (let i = 0; i < count; i++) {
         frameTime += 16;
@@ -167,17 +178,20 @@ test('offscreen predecessors release a queued batch by its deadline and navigati
   assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code', 'diagram']);
 });
 
-test('sending a user message jumps to the true bottom while later output retains the reading buffer', async () => {
-  const api = controller();
+test('Markdown demo starts at the true bottom while later output retains the reading buffer', async () => {
+  const api = controller(false, false, 'APP-ANDROID');
   try {
     api.layout.height = 3500;
+    api.startDemo();
     api.setState('processing');
     await api.sendUserMessage();
     assert.equal(api.layout.top, 3000);
+    const reactiveCount = api.reactiveCommands.length;
     api.layout.height += 1000;
     api.message.body += ' subsequent reply';
     api.frames(1600);
     assert.ok(Math.abs(api.layout.top - (4000 - 500 / 3)) <= 1);
+    assert.equal(api.reactiveCommands.length, reactiveCount);
     api.cancelBottomScroll();
     const held = api.layout.top;
     api.layout.height += 1000;
@@ -186,18 +200,19 @@ test('sending a user message jumps to the true bottom while later output retains
   } finally { api.cancelBottomScroll(); }
 });
 
-test('new sends restore visibility after interruption but streaming navigation does not jump', async () => {
+test('regular sends and navigation do not jump, including after an interrupted reply', async () => {
   const api = controller();
   try {
     api.layout.height = 3500;
     api.setState('processing');
     api.cancelBottomScroll();
     await api.sendUserMessage();
-    assert.equal(api.layout.top, 3000);
-    const count = api.commands.length;
+    api.frames(60);
+    assert.equal(api.layout.top, 0);
+    assert.equal(api.commands.length, 0);
     api.setNavigatingStreaming(true);
     await api.sendUserMessage('loaded-history');
-    assert.equal(api.commands.length, count);
+    assert.equal(api.commands.length, 0);
   } finally { api.cancelBottomScroll(); }
 });
 
@@ -215,6 +230,8 @@ test('a fast first reply chunk cannot cancel the initial send jump', async () =>
 
 test('switching chats cancels a queued send jump before it issues scroll commands', async () => {
   const api = controller();
+  api.startDemo();
+  api.setState('processing');
   const pending = api.sendUserMessage();
   api.chatActiveId.value = 'other-chat';
   await pending;
@@ -247,7 +264,7 @@ test('buffered follow tracks height changes and allows repeated interruption and
       api.layout.height += 500;
       await wait();
       assert.equal(api.layout.top, heldTop);
-      api.resumeBottomFollow();
+      await api.onScrollButtonClick();
       await wait();
       assert.ok(Math.abs(api.layout.top - (api.layout.height - 500 - 500 / 3)) <= 1);
       api.message.body += ' continuing output';
@@ -364,11 +381,12 @@ test('buffered follow approaches moving content over multiple frames and touch s
   }
 });
 
-test('default follow keeps a third-screen buffer and settles smoothly only after completed layout stabilizes', () => {
-  const api = controller();
+test('explicit follow keeps a third-screen buffer and settles smoothly after completed layout stabilizes', async () => {
+  const api = controller(false, false, 'APP-ANDROID');
   try {
     api.layout.height = 3500;
     api.setState('processing');
+    await api.onScrollButtonClick();
     api.frames(1600);
     assert.ok(Math.abs(api.layout.top - (3000 - 500 / 3)) <= 1);
     api.message.body += ' more output';
@@ -385,16 +403,18 @@ test('default follow keeps a third-screen buffer and settles smoothly only after
     const count = api.commands.length;
     api.frames(10);
     assert.equal(api.commands.length, count);
+    assert.deepEqual(api.reactiveCommands, []);
   } finally {
     api.cancelBottomScroll();
   }
 });
 
-test('iOS completion follows a late height change after first reaching the bottom', () => {
+test('iOS completion follows a late height change after first reaching the bottom', async () => {
   const api = controller(false, true, 'APP-IOS');
   try {
     api.layout.height = 3500;
     api.setState('processing');
+    await api.onScrollButtonClick();
     api.frames(1600);
     api.message.rendered = true;
     api.setState('completed');
@@ -412,11 +432,12 @@ test('iOS completion follows a late height change after first reaching the botto
   } finally { api.cancelBottomScroll(); }
 });
 
-test('iOS releases the streaming buffer before final presentation is ready', () => {
+test('iOS releases the streaming buffer before final presentation is ready', async () => {
   const api = controller(true, true, 'APP-IOS');
   try {
     api.layout.height = 3500;
     api.setState('processing');
+    await api.onScrollButtonClick();
     api.frames(160);
     assert.ok(api.layout.top < 2900);
 
@@ -430,10 +451,11 @@ test('iOS releases the streaming buffer before final presentation is ready', () 
   } finally { api.cancelBottomScroll(); }
 });
 
-test('interrupting default follow prevents output and completion from resuming motion', () => {
+test('interrupting explicit follow prevents output and completion from resuming motion', async () => {
   const api = controller();
   try {
     api.setState('processing');
+    await api.onScrollButtonClick();
     api.frames(10);
     api.cancelBottomScroll();
     const count = api.commands.length;
@@ -446,6 +468,18 @@ test('interrupting default follow prevents output and completion from resuming m
   } finally {
     api.cancelBottomScroll();
   }
+});
+
+test('completed replies use animated jumps in both directions across corrected virtual heights', async () => {
+  const api = controller();
+  api.setState('completed');
+  await api.onScrollButtonClick();
+  assert.equal(api.layout.top, 2500);
+  assert.deepEqual(api.animatedCommands, [500, 2500]);
+  api.scrollInBottom.value = true;
+  await api.onScrollButtonClick();
+  assert.equal(api.layout.top, 0);
+  assert.deepEqual(api.animatedCommands, [500, 2500, 0]);
 });
 
 test('completion drains the final buffer and stop never restarts following', () => {
