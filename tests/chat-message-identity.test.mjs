@@ -6,7 +6,8 @@ import test from 'node:test';
 
 function rowsHarness() {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
-  const source = full.slice(full.indexOf('\tconst messageComputations ='), full.indexOf('\n\tconst lastMsg ='));
+  const source = full.slice(full.indexOf('\tconst messageComputations ='), full.indexOf('\n\tconst chatActiveId ='))
+    .replace(/^\s*\/\/ #ifdef APP-HARMONY\b[\s\S]*?^\s*\/\/ #endif\s*$/gm, '');
   // Verified in HBuilderX 5.38's emitted Web module: for-of const becomes var.
   // Re-evaluate lazy rows after the loop, as Vue does when dependencies change.
   const lowered = stripTypeScriptTypes(source).replace('for (const msg of', 'for (var msg of');
@@ -15,7 +16,7 @@ function rowsHarness() {
     { _id: 'user-2', body: 'question-2' }, { _id: 'ai-2', body: 'answer-2' },
   ] };
   const api = vm.runInNewContext(`(() => { ${lowered}
-    return { rows: () => renderItemList.value,
+    return { rows: () => allRenderItems.value,
       invalidate: () => [...messageComputations.values()].flatMap(entry => entry.rows.value) };
   })()`, {
     msgList: messages,
