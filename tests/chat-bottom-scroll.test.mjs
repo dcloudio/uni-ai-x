@@ -4,12 +4,23 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
 
+function preprocess(source, platform) {
+  const flags = [platform, ...(platform.startsWith('APP-') ? ['APP'] : [])];
+  const enabled = [true];
+  return source.split('\n').filter(line => {
+    const directive = /^\s*\/\/\s*#(ifdef|ifndef|endif)\b\s*(.*)/.exec(line);
+    if (!directive) return enabled.at(-1);
+    if (directive[1] === 'endif') { enabled.pop(); return false; }
+    const condition = directive[2].split('||').some(group => group.trim().split('&&').every(flag => flags.includes(flag.trim())));
+    enabled.push(enabled.at(-1) && (directive[1] === 'ifdef' ? condition : !condition));
+    return false;
+  }).join('\n');
+}
+
 function controller(pendingPresentation = false, quantizedScroll = false, platform = 'APP-HARMONY') {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
-  const source = full.slice(full.indexOf('let bottomScrollVersion'), full.indexOf('\n\tfunction clearTimer'))
-    .replace(/\/\/ #ifdef (.+)\n([\s\S]*?)\/\/ #endif/g, (_, condition, body) =>
-      condition.split(' || ').includes(platform) ? body : '')
-    + full.slice(full.indexOf('\twatch(state,'), full.indexOf('\n\tfunction resetScrollStateForEmptyChat'));
+  const source = preprocess(full.slice(full.indexOf('let bottomScrollVersion'), full.indexOf('\n\tfunction clearTimer')), platform)
+    + preprocess(full.slice(full.indexOf('\twatch(state,'), full.indexOf('\n\tfunction resetScrollStateForEmptyChat')), platform);
   const message = { _id: 'm', from_uid: 'uni-ai', body: 'initial', rendered: pendingPresentation };
   const msgList = { value: [{ _id: 'user', from_uid: 'user' }, message] };
   const display = { final: pendingPresentation ? null : {} };
@@ -41,7 +52,8 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
     scrolling: { value: false }, get currentScrollTop() { return layout.top; },
     scrollDiagnostic() {}, SCROLL_DIAGNOSTICS_ENABLED: false,
     uniAi, displayStates: new Map([['m', display]]),
-    msgList, state, streamRowLimit: { value: 0 }, allRenderItems: { value: [] },
+    msgList, state, streamRowLimit: { value: 0 }, allRenderItems: { value: [] }, renderItemList: { value: [] },
+    followList: { value: null }, readFollowViewport: list => list.getBoundingClientRect().height,
     watch: (source, callback) => {
       if (source === state) stateChanged = callback;
       else userMessageChanged = callback;
@@ -83,22 +95,23 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
     } };
 }
 
-function streamingRows() {
+function streamingRows(platform = 'APP-ANDROID') {
   const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
-  const source = full.slice(full.indexOf('\tconst chatActiveId ='), full.indexOf('\n\tconst lastMsg'))
-    .replace(/\/\/ #ifdef MP-WEIXIN\b[\s\S]*?\/\/ #endif/g, '');
+  const source = preprocess(full.slice(full.indexOf('\tconst chatActiveId ='), full.indexOf('\n\tconst lastMsg')), platform);
   const message = { _id: 'reply' };
   const state = { value: 'idle' };
   const allRenderItems = { value: [{ key: 'user', msg: { _id: 'user' } }] };
   const uniAi = { chat: { activeId: 'chat' }, lastAiMsg: message };
   const watchers = [];
   const timers = new Map();
+  const frames = new Map();
   const heights = new Map();
   let now = 0, timerId = 0;
   const rows = vm.runInNewContext(stripTypeScriptTypes(source) + '\nrenderItemList', {
-    allRenderItems, state, uniAi, ref: value => ({ value }),
+    allRenderItems, state, uniAi, viewDisposed: false, ref: value => ({ value }),
     computed: getter => ({ get value() { return getter(); } }),
-    watch(getter, callback, { flush }) {
+    watch(source, callback, { flush }) {
+      const getter = typeof source === 'function' ? source : () => source.value;
       watchers.push({ getter, callback, flush, previous: getter() });
     },
     Date: { now: () => now },
@@ -110,11 +123,14 @@ function streamingRows() {
       return timerId;
     },
     clearTimeout: id => timers.delete(id),
+    requestAnimationFrame(callback) { frames.set(++timerId, callback); return timerId; },
+    cancelAnimationFrame: id => frames.delete(id),
   });
   const flush = () => {
     for (const watcher of watchers) {
       const current = watcher.getter();
-      if (current === watcher.previous) continue;
+      if (current === watcher.previous || (Array.isArray(current) && Array.isArray(watcher.previous) && current.length === watcher.previous.length
+          && current.every((value, index) => value === watcher.previous[index]))) continue;
       watcher.cleanup?.();
       const previous = watcher.previous;
       watcher.previous = current;
@@ -124,6 +140,10 @@ function streamingRows() {
   return {
     heights,
     keys: () => Array.from(rows.value, row => row.key),
+    frame() {
+      const pending = [...frames.values()]; frames.clear();
+      pending.forEach(callback => callback(now)); flush();
+    },
     setState(value) { state.value = value; flush(); },
     switchChat() { uniAi.chat.activeId = 'other-chat'; flush(); },
     add(...keys) {
@@ -176,6 +196,36 @@ test('offscreen predecessors release a queued batch by its deadline and navigati
   assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code']);
   api.switchChat();
   assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code', 'diagram']);
+});
+
+test('Harmony mounts a burst of newly released AI rows at one row per frame', () => {
+  const api = streamingRows('APP-HARMONY');
+  api.setState('processing');
+  api.add('tasks', 'table', 'formula', 'code');
+  assert.deepEqual(api.keys(), ['user']);
+  api.frame();
+  assert.deepEqual(api.keys(), ['user', 'tasks']);
+  api.advance(500);
+  assert.deepEqual(api.keys(), ['user', 'tasks']);
+  api.frame();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table']);
+  api.setState('completed');
+  api.frame();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula']);
+  api.frame();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code']);
+});
+
+test('Harmony cancels pending frame publication when leaving the streaming conversation', () => {
+  const api = streamingRows('APP-HARMONY');
+  api.setState('processing');
+  api.add('tasks', 'formula');
+  api.frame();
+  api.advance(500);
+  api.switchChat();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'formula']);
+  api.frame();
+  assert.deepEqual(api.keys(), ['user', 'tasks', 'formula']);
 });
 
 test('Markdown demo starts at the true bottom while later output retains the reading buffer', async () => {

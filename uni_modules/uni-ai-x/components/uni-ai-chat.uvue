@@ -24,6 +24,9 @@
 					</view>
 				</view>
 				<list-view v-if="msgList.length > 0" :key="chatActiveId" direction="vertical" class="chat-box-msg-list" :scroll-top="scrollTop" id="msg-list"
+					<!-- #ifdef APP-HARMONY -->
+					ref="followList"
+					<!-- #endif -->
 					:initial-scroll-bottom="state != 'processing'" :style="{ opacity: initialPositioning ? 0 : 1 }"
 					:scroll-with-animation="scrollWithAnimation" @scroll="onScroll" @scrollend="setIsInScrollBottom" @touchstart="cancelBottomScroll" @touchend="setIsInScrollBottom"
 				>
@@ -129,6 +132,36 @@
 	const chatInstance = getCurrentInstance()!.proxy!
 	// #endif
 	let scrollingT = 0
+	let lastScrollAt = 0
+	// #ifdef APP-HARMONY
+	const followList = ref<UniListViewElement | null>(null)
+	let observedFollowList: UniListViewElement | null = null
+	let followViewportHeight = 0
+	let followViewportObserver: UniResizeObserver | null = null
+	function disconnectFollowViewportObserver() {
+		followViewportObserver?.disconnect()
+		followViewportObserver = null
+		observedFollowList = null
+		followViewportHeight = 0
+	}
+	watch(followList, (list: UniListViewElement | null) => {
+		disconnectFollowViewportObserver()
+		if (list == null) return
+		observedFollowList = list
+		followViewportHeight = list.getBoundingClientRect().height
+		followViewportObserver = new UniResizeObserver((entries: UniResizeObserverEntry[]) => {
+			if (observedFollowList != list || entries.length == 0) return
+			followViewportHeight = entries[0].contentRect.height
+		})
+		followViewportObserver!.observe(list)
+	}, { flush: 'post' })
+	function readFollowViewport(list: UniElement): number {
+		if (observedFollowList == list && followViewportHeight > 0) return followViewportHeight
+		const height = list.getBoundingClientRect().height
+		if (observedFollowList == list && height > 0) followViewportHeight = height
+		return height
+	}
+	// #endif
 	let scrollBottomCheckQueued = false
 	const hasInputExtension = false // 发测包不启用压测输入扩展
     let showComposerTip = true
@@ -569,12 +602,24 @@
 	const orderStreamRows = ref(false)
 	const releasedStreamRows = ref<Set<string>>(new Set<string>())
 	let streamLayoutDeadline = 0
+	// #ifdef APP-HARMONY
+	const publishedStreamRowKeys = ref<Set<string>>(new Set<string>())
+	let streamRowFrame = 0
+	function resetStreamRowFrames() {
+		if (streamRowFrame != 0) cancelAnimationFrame(streamRowFrame)
+		streamRowFrame = 0
+		publishedStreamRowKeys.value = new Set<string>()
+	}
+	// #endif
 	watch(() => [chatActiveId.value, state.value], (current: string[], previous: string[]) => {
 		if (current[0] == previous[0] && current[1] == previous[1]) return
 		if (current[0] == previous[0] && current[1] == 'completed') return
 		orderStreamRows.value = current[0] == previous[0] && current[1] == 'processing'
 		releasedStreamRows.value = new Set<string>()
 		streamLayoutDeadline = 0
+		// #ifdef APP-HARMONY
+		resetStreamRowFrames()
+		// #endif
 	}, { flush: 'sync' })
 
 	const streamRowLimit = computed<number>(() => {
@@ -591,11 +636,39 @@
 		return limit < items.length && items[limit].msg._id == replyId ? limit : items.length
 	})
 
-	const renderItemList = computed<ChatRenderItem[]>(() => {
+	const desiredRenderItemList = computed<ChatRenderItem[]>(() => {
 		const items = allRenderItems.value
 		const limit = streamRowLimit.value
 		return limit < items.length ? items.slice(0, limit) : items
 	})
+
+	// #ifdef APP-HARMONY
+	const renderItemList = computed<ChatRenderItem[]>(() => {
+		const items = desiredRenderItemList.value
+		if (!orderStreamRows.value) return items
+		const replyId = uniAi.lastAiMsg?._id
+		if (replyId == null) return items
+		return items.filter((row: ChatRenderItem): boolean => !row.isAi || row.msg._id != replyId || publishedStreamRowKeys.value.has(row.key))
+	})
+	function releaseNextStreamRow() {
+		streamRowFrame = 0
+		if (viewDisposed || !orderStreamRows.value) return
+		const replyId = uniAi.lastAiMsg?._id
+		if (replyId == null) return
+		const pending = desiredRenderItemList.value.filter((row: ChatRenderItem): boolean => row.isAi && row.msg._id == replyId && !publishedStreamRowKeys.value.has(row.key))
+		if (pending.length == 0) return
+		const next = new Set<string>(publishedStreamRowKeys.value)
+		next.add(pending[0].key)
+		publishedStreamRowKeys.value = next
+		if (pending.length > 1) streamRowFrame = requestAnimationFrame(releaseNextStreamRow)
+	}
+	watch(desiredRenderItemList, () => {
+		if (orderStreamRows.value && streamRowFrame == 0) streamRowFrame = requestAnimationFrame(releaseNextStreamRow)
+	}, { flush: 'post' })
+	// #endif
+	// #ifndef APP-HARMONY
+	const renderItemList = desiredRenderItemList
+	// #endif
 
 	watch((): ChatRenderItem | null => {
 		const limit = streamRowLimit.value
@@ -618,9 +691,11 @@
 			const now = Date.now()
 			if (now >= streamLayoutDeadline) {
 				// Recycled off-screen rows may never be measurable. Bound the whole batch.
+				const released = new Set<string>(releasedStreamRows.value)
 				for (let index = limit; index < items.length && items[index].msg._id == row.msg._id; index++) {
-					releasedStreamRows.value.add(items[index].key)
+					released.add(items[index].key)
 				}
+				releasedStreamRows.value = released
 			} else if (height > 0 && stableHeight > 0 && Math.abs(height - stableHeight) <= 0.5 && now - stableSince >= 32) {
 				releasedStreamRows.value.add(items[limit].key)
 			} else {
@@ -797,6 +872,9 @@
 		const finished = state.value == 'completed' && msg != null && msg.rendered == true
 			&& displayStates.get(msg!._id)?.final != null && !hasMessageRenderTasks(msg!._id)
 			&& streamRowLimit.value == allRenderItems.value.length
+			// #ifdef APP-HARMONY
+			&& renderItemList.value.length == allRenderItems.value.length
+			// #endif
 		if (!finished || Math.abs(bottom - followStableHeight) > 1) {
 			followStableHeight = bottom
 			followStableSince = timestamp
@@ -823,11 +901,25 @@
 		if (!bottomFollowEnabled || viewDisposed || followChatId != chatActiveId.value) return
 		const elapsed = bottomFollowLastTime == 0 ? 16 : Math.min(32, Math.max(1, timestamp - bottomFollowLastTime))
 		bottomFollowLastTime = timestamp
+		// #ifdef APP-HARMONY
+		const list = followList.value ?? uni.getElementById('msg-list')
+		// #endif
+		// #ifndef APP-HARMONY
 		const list = uni.getElementById('msg-list')
+		// #endif
 		if (list != null && msgList.value.length > 0) {
 			const top = list.scrollTop
+			// #ifdef APP-HARMONY
+			const viewportHeight = readFollowViewport(list)
+			// #endif
+			// #ifndef APP-HARMONY
 			const viewportHeight = list.getBoundingClientRect().height
+			// #endif
 			const realBottom = Math.max(0, list.scrollHeight - viewportHeight)
+			// #ifdef APP-HARMONY
+			scrollInBottom.value = realBottom - top <= 1
+			scrollHasOverflow.value = realBottom > 1
+			// #endif
 			const bottom = bufferedFollowTarget(realBottom, viewportHeight, timestamp)
 			const remaining = bottom - top
 			const shouldAdvance = remaining > 1 &&
@@ -1258,22 +1350,36 @@
 		emit('close-menu')
 	}
 	
+	function finishScrollWhenIdle() {
+		const remaining = 180 - (Date.now() - lastScrollAt)
+		if (remaining > 0) {
+			scrollingT = setTimeout(finishScrollWhenIdle, remaining)
+			return
+		}
+		scrollingT = 0
+		scrolling.value = false
+		updateScrollInBottom()
+	}
+
 	const onScroll = (event: UniScrollEvent) => {
 
 		currentScrollTop = event.detail.scrollTop
 		// #ifdef APP-HARMONY
 		if (showPendingLoading.value) updatePendingSpinnerPosition()
-		// #endif
-		setIsInScrollBottom()
-		if (!scrolling.value) {
-			scrolling.value = true
+		if (!bottomFollowEnabled) {
+			if (followViewportHeight > 0 && event.detail.scrollHeight > 0) {
+				const range = event.detail.scrollHeight - followViewportHeight
+				scrollInBottom.value = range - currentScrollTop <= 1
+				scrollHasOverflow.value = range > 1
+			} else setIsInScrollBottom()
 		}
-		scrollingT = clearTimer(scrollingT)
-		scrollingT = setTimeout(() => {
-			scrollingT = 0
-			scrolling.value = false
-			updateScrollInBottom()
-		}, 180)
+		// #endif
+		// #ifndef APP-HARMONY
+		setIsInScrollBottom()
+		// #endif
+		if (!scrolling.value) scrolling.value = true
+		lastScrollAt = Date.now()
+		if (scrollingT == 0) scrollingT = setTimeout(finishScrollWhenIdle, 180)
 	}
 
 	const runMarkdownDemo = async () => {
@@ -1379,6 +1485,8 @@
 		scrollingT = clearTimer(scrollingT)
 		// #ifdef APP-HARMONY
 		pendingSpinnerMeasureTimer = clearTimer(pendingSpinnerMeasureTimer)
+		resetStreamRowFrames()
+		disconnectFollowViewportObserver()
 		// #endif
 	})
 </script>

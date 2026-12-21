@@ -271,3 +271,32 @@ test('cold history rebuild with Bash code reaches worker completion and shows th
   ui.advance(1);
   assert.equal(ui.toolbarDelayReady.value, true);
 });
+
+
+test('Harmony publishes prepared view resource readiness once per message on the next frame', () => {
+  const callbacks = new Map();
+  const mounted = [];
+  let id = 0;
+  const api = loadUts('uni_modules/uni-ai-x/sdk/message-render-tasks.uts',
+    ['useMessageRenderTask', 'isMessageViewResourceSettled', 'messageRenderTaskRevision', 'forgetMessageRenderTasks'], {
+      reactive: value => value,
+      watch(getter, callback) { mounted.push(callback); callback(); },
+      onUnmounted() {},
+      requestAnimationFrame(callback) { callbacks.set(++id, callback); return id; },
+      cancelAnimationFrame(frame) { callbacks.delete(frame); },
+    }, ['APP', 'APP-HARMONY']);
+  api.useMessageRenderTask(() => 'm', () => 'a', () => false, () => 'svg-a');
+  api.useMessageRenderTask(() => 'm', () => 'b', () => false, () => 'svg-b');
+  assert.equal(api.isMessageViewResourceSettled('m', 'svg-a'), false);
+  assert.equal(callbacks.size, 1);
+  const frame = [...callbacks.values()][0]; callbacks.clear(); frame();
+  assert.equal(api.isMessageViewResourceSettled('m', 'svg-a'), true);
+  assert.equal(api.isMessageViewResourceSettled('m', 'svg-b'), true);
+  assert.equal(api.messageRenderTaskRevision('m'), 1);
+  mounted[0]();
+  assert.equal(callbacks.size, 0, 'a recycled resource already settled is not queued again');
+  api.useMessageRenderTask(() => 'deleted', () => 'c', () => false, () => 'svg-c');
+  api.forgetMessageRenderTasks('deleted');
+  assert.equal(callbacks.size, 0);
+  assert.equal(api.isMessageViewResourceSettled('deleted', 'svg-c'), false);
+});

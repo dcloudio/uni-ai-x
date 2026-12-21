@@ -5,6 +5,49 @@ const messages = reactive(new Map<string, MessageRenderTasks>())
 const settledViewResources = new Map<string, Set<string>>()
 let sequence = 0
 
+// #ifdef APP-HARMONY
+// Resource components may mount several successors during one reactive update.
+// Publish their readiness on the next frame so VSync can be serviced in between.
+const queuedViewResources = new Map<string, Set<string>>()
+let viewResourceFrame = 0
+function queueViewResource(messageId: string, resource: string) {
+	if (settledViewResources.get(messageId)?.has(resource) == true) return
+	let pending = queuedViewResources.get(messageId)
+	if (pending == null) {
+		pending = new Set<string>()
+		queuedViewResources.set(messageId, pending)
+	}
+	pending.add(resource)
+	if (viewResourceFrame != 0) return
+	viewResourceFrame = requestAnimationFrame(() => {
+		viewResourceFrame = 0
+		const messageIds = Array.from(queuedViewResources.keys())
+		for (const id of messageIds) {
+			const resources = queuedViewResources.get(id)
+			if (resources == null) continue
+			queuedViewResources.delete(id)
+			let settled = settledViewResources.get(id)
+			if (settled == null) {
+				settled = new Set<string>()
+				settledViewResources.set(id, settled)
+			}
+			let changed = false
+			resources.forEach((value: string) => {
+				if (!settled!.has(value)) {
+					settled!.add(value)
+					changed = true
+				}
+			})
+			if (!changed) continue
+			const state = messages.get(id)
+			if (state == null) messages.set(id, { revision: 1, tasks: new Map<string, number>() })
+			else state.revision += 1
+		}
+	})
+}
+// #endif
+
+
 // Tokens prevent an obsolete callback from completing a newer task in the same slot.
 export function beginMessageRenderTask(messageId: string, key: string): number {
 	const token = ++sequence
@@ -36,6 +79,13 @@ export function hasMessageRenderTasks(messageId: string): boolean {
 export function forgetMessageRenderTasks(messageId: string) {
 	messages.delete(messageId)
 	settledViewResources.delete(messageId)
+	// #ifdef APP-HARMONY
+	queuedViewResources.delete(messageId)
+	if (queuedViewResources.size == 0 && viewResourceFrame != 0) {
+		cancelAnimationFrame(viewResourceFrame)
+		viewResourceFrame = 0
+	}
+	// #endif
 }
 
 export function isMessageViewResourceSettled(messageId: string, resource: string): boolean {
@@ -58,6 +108,10 @@ export function useMessageRenderTask(messageId: () => string, key: () => string,
 		// Native list recycling can reload a previously settled image without unmounting
 		// the component. Its offscreen load callback must not block the message again.
 		if (!pending() && messageId().length > 0 && resource.length > 0) {
+			// #ifdef APP-HARMONY
+			queueViewResource(messageId(), resource)
+			// #endif
+			// #ifndef APP-HARMONY
 			let settled = settledViewResources.get(messageId())
 			if (settled == null) {
 				settled = new Set<string>()
@@ -69,6 +123,7 @@ export function useMessageRenderTask(messageId: () => string, key: () => string,
 				if (state == null) messages.set(messageId(), { revision: 1, tasks: new Map<string, number>() })
 				else state.revision += 1
 			}
+			// #endif
 		}
 		release()
 		activeMessage = messageId()
