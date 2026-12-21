@@ -618,3 +618,24 @@ test('touch cancels initial correction and reveals history without issuing anoth
   assert.equal(api.commands.length, 0);
   assert.equal(api.context.initialPositioning.value, false);
 });
+
+test('Harmony follow owns bottom flags and skips redundant scrollend geometry checks', () => {
+  const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
+  const source = preprocess(full.slice(full.indexOf('\tfunction updateScrollInBottom()'), full.indexOf('\n\twatch(chatActiveId,', full.indexOf('\tfunction updateScrollInBottom()'))), 'APP-HARMONY');
+  const ticks = [];
+  const context = { bottomFollowEnabled: true, scrollBottomCheckQueued: false, viewDisposed: false,
+    scrollInBottom: { value: false }, scrollHasOverflow: { value: false }, nextTick: fn => ticks.push(fn),
+    uni: { getElementById: () => ({ scrollHeight: 600, scrollTop: 100, getBoundingClientRect: () => ({ height: 500 }) }) } };
+  const api = vm.runInNewContext(stripTypeScriptTypes(source) + '\n({ setIsInScrollBottom, updateScrollInBottom })', context);
+  api.setIsInScrollBottom(); api.updateScrollInBottom();
+  assert.equal(ticks.length, 0);
+  context.bottomFollowEnabled = false;
+  api.setIsInScrollBottom(); ticks.shift()();
+  context.bottomFollowEnabled = true;
+  ticks.shift()();
+  assert.equal(context.scrollInBottom.value, false, 'discard a queued check when follow resumes');
+  context.bottomFollowEnabled = false;
+  api.updateScrollInBottom(); ticks.shift()();
+  assert.equal(context.scrollInBottom.value, true);
+  assert.equal(context.scrollHasOverflow.value, true);
+});

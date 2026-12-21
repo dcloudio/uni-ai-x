@@ -1168,6 +1168,10 @@
 	}
 
 	function updateScrollInBottom() {
+		// #ifdef APP-HARMONY
+		// The active follow frame already reads the list geometry and updates both flags.
+		if (bottomFollowEnabled) return
+		// #endif
 		// #ifdef MP-WEIXIN
 		const chatId = chatActiveId.value
 		nextTick(() => {
@@ -1188,6 +1192,9 @@
 		// #endif
 		// #ifndef MP-WEIXIN
 		nextTick(() => {
+			// #ifdef APP-HARMONY
+			if (bottomFollowEnabled) return
+			// #endif
 			const scrollList = uni.getElementById('msg-list')
 			if (scrollList != null) {
 				const scrollRange = scrollList.scrollHeight - scrollList.getBoundingClientRect().height
@@ -1199,6 +1206,10 @@
 	}
 
 	function setIsInScrollBottom() {
+		// #ifdef APP-HARMONY
+		// Programmatic scrollTop writes also emit scrollend on HarmonyOS.
+		if (bottomFollowEnabled) return
+		// #endif
 		if (scrollBottomCheckQueued) return
 		scrollBottomCheckQueued = true
 		nextTick(() => {
