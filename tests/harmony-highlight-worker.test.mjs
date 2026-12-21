@@ -316,3 +316,46 @@ test('Harmony coalesces streaming preparation and flushes completion without wai
   assert.equal(submissions[5].theme, 'dark');
   assert.deepEqual(Array.from(submissions[5].ops, op => op.content), ['new theme']);
 });
+
+test('Harmony resolves static presentation and cache paths once per worker generation', () => {
+  const workers = [];
+  const resolved = [];
+  const env = { CACHE_PATH: 'unifile://cache/' };
+  const api = loadUts('uni_modules/uni-ai-x/utssdk/runtime/presentation.uts',
+    ['prepareAndroidPresentation', 'releaseAndroidPresentation'], {
+      uni: { env, createWorker() {
+        const worker = { messages: [], terminated: false,
+          onMessage(listener) { this.receive = listener; }, onError() {},
+          postMessage(message) { this.messages.push(message); },
+          terminate() { this.terminated = true; },
+        };
+        workers.push(worker);
+        return worker;
+      } },
+      realHarmonyAssetPath(path) { resolved.push(path); return '/sandbox/' + path; },
+      setTimeout: () => 1, clearTimeout() {},
+    }, flags);
+  const prepare = id => api.prepareAndroidPresentation(id, [], false, 'light', () => {});
+  prepare('a');
+  prepare('a');
+  prepare('b');
+  assert.equal(resolved.length, 2);
+  workers[0].receive({ action: 'ready', protocol: 10 });
+  assert.equal(workers[0].messages.length, 3);
+  prepare('b');
+  assert.equal(resolved.length, 2);
+  for (const message of workers[0].messages) {
+    assert.equal(message.grammarRoot, '/sandbox//static/app/uni-highlight-grammar');
+    assert.equal(message.svgDisplayRoot, 'unifile://cache/ai-svg-cache');
+    assert.equal(message.svgRoot, '/sandbox/unifile://cache/ai-svg-cache');
+  }
+  api.releaseAndroidPresentation('a');
+  api.releaseAndroidPresentation('b');
+  workers[0].receive({ action: 'closed' });
+  assert.equal(workers[0].terminated, true);
+  env.CACHE_PATH = 'unifile://cache/new/';
+  prepare('c');
+  workers[1].receive({ action: 'ready', protocol: 10 });
+  assert.equal(resolved.length, 4);
+  assert.equal(workers[1].messages[0].svgDisplayRoot, 'unifile://cache/new/ai-svg-cache');
+});

@@ -10,6 +10,10 @@ let pending: UTSJSONObject[] = []
 const clients = new Map<string, PresentationClient>()
 let workerGeneration = 0
 const closing = new Map<number, number>()
+// #ifdef APP-HARMONY
+type PresentationPaths = { grammarRoot: string, svgDisplayRoot: string, svgRoot: string }
+let presentationPaths: PresentationPaths | null = null
+// #endif
 
 function terminateWorker(target: Worker, generation: number) {
 	const timer = closing.get(generation)
@@ -31,6 +35,9 @@ function ensureWorker() {
 	if (worker != null || failed) return
 	const created = uni.createWorker('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts')
 	worker = created
+	// #ifdef APP-HARMONY
+	presentationPaths = null
+	// #endif
 	const generation = ++workerGeneration
 	created.onMessage((message: any) => {
 		const payload = message as UTSJSONObject
@@ -75,11 +82,18 @@ export function prepareAndroidPresentation(id: string, ops: UTSJSONObject[], don
 		const message = { action: 'prepare', id: id, ops: immutableOps, done: done, theme: theme, body: body, citationIds: citationIds.slice(), windowWidth: windowWidth } as UTSJSONObject
 		// Resolve application paths on the page; the Worker reads and parses the files itself.
 		// #ifdef APP-HARMONY
-		message['grammarRoot'] = realHarmonyAssetPath('/static/app/uni-highlight-grammar')
-		const cachePath: string = uni.env.CACHE_PATH
-		const cacheRoot: string = cachePath.replace(/\/+$/, '')
-		message['svgDisplayRoot'] = cacheRoot + '/ai-svg-cache'
-		message['svgRoot'] = realHarmonyAssetPath(cacheRoot + '/ai-svg-cache')
+		if (presentationPaths == null) {
+			const cachePath: string = uni.env.CACHE_PATH
+			const svgDisplayRoot = cachePath.replace(/\/+$/, '') + '/ai-svg-cache'
+			presentationPaths = {
+				grammarRoot: realHarmonyAssetPath('/static/app/uni-highlight-grammar'),
+				svgDisplayRoot: svgDisplayRoot,
+				svgRoot: realHarmonyAssetPath(svgDisplayRoot)
+			}
+		}
+		message['grammarRoot'] = presentationPaths!.grammarRoot
+		message['svgDisplayRoot'] = presentationPaths!.svgDisplayRoot
+		message['svgRoot'] = presentationPaths!.svgRoot
 		// #endif
 		if (ready) worker!.postMessage(message, null)
 		else pending.push(message)
