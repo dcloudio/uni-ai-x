@@ -66,6 +66,36 @@ function setup(timers = { clearTimeout, setTimeout }) {
   return { worker, prepare, finish, requests, messages, releases, roots, close };
 }
 
+test('Harmony Worker reuses completed HTML when the final parser output changes only boundary newlines', () => {
+  const messages = [], timers = [];
+  let conversions = 0;
+  let raw = [{ kind: 'html', key: 'heading', html: '<h3>Heading</h3>', text: '', isComplete: true }];
+  const { AiPresentationWorkerTask, normalizeBlockBoundaryWhitespace } = loadUts('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts',
+    ['AiPresentationWorkerTask', 'normalizeBlockBoundaryWhitespace'], {
+      WorkerTaskImpl: class { postMessage(message) { messages.push(message); } },
+      UniAiMdHtmlStreamAdapter: class { getBlocks() { return raw; } },
+      nativeRenderBlock(block, done) { conversions++; return { ...block, isComplete: done || block.isComplete }; },
+      prepareCodeBlocks: (_id, blocks, publish) => publish(blocks), buildCodeHtmlPatch: () => ({ html: '', prefixLength: 0 }),
+      prepareUniAiMdHtml: html => html, linkMarkdownFootnotes: html => html, linkSearchCitations: html => html,
+      setCodeHighlightGrammarRoot() {}, setTimeout(callback) { timers.push(callback); return timers.length; }, clearTimeout() {},
+    }, flags);
+  const worker = new AiPresentationWorkerTask();
+  const prepare = done => worker.onMessage({ action: 'prepare', id: 'm', theme: 'light', ops: [], done });
+  prepare(false); timers.shift()();
+  assert.equal(conversions, 1);
+  prepare(true);
+  assert.equal(conversions, 1, 'completed block is not prepared again');
+  assert.equal(messages.at(-1).changes.length, 0);
+  raw = [{ ...raw[0], html: '\n<h3>Heading</h3>\n' }];
+  prepare(true);
+  assert.equal(messages.at(-1).changes.length, 0);
+  raw = [{ ...raw[0], html: '<h3>Changed</h3>' }];
+  prepare(true);
+  assert.equal(messages.at(-1).changes[0].block.html, '<h3>Changed</h3>');
+  assert.equal(normalizeBlockBoundaryWhitespace(' <span>inline</span> '), ' <span>inline</span> ');
+  assert.equal(normalizeBlockBoundaryWhitespace('\n<p>  keep  </p>\n'), '<p>  keep  </p>');
+});
+
 test('presentation groups later updates and flushes pending content immediately on completion', () => {
   const pending = new Map();
   let nextTimer = 0;

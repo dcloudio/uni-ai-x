@@ -67,6 +67,17 @@ function sameDisplayBlock(a: MarkdownTextRenderBlock, b: MarkdownTextRenderBlock
 		a.svgWidth == b.svgWidth && a.svgHeight == b.svgHeight
 }
 
+// #ifdef APP-HARMONY
+// Markdown's final HTML can move formatting newlines across block boundaries.
+// Keep significant inline whitespace and whitespace inside each block intact.
+function normalizeBlockBoundaryWhitespace(html: string): string {
+	const trimmed = html.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+	if (!/^<(?:p|h[1-6]|div|ul|ol|blockquote|table|hr)(?:\s|\/?>)/i.test(trimmed)) return html
+	if (!/(?:<\/(?:p|h[1-6]|div|ul|ol|blockquote|table)>|<hr\b[^>]*>)$/i.test(trimmed)) return html
+	return trimmed
+}
+// #endif
+
 export class AiPresentationWorkerTask extends WorkerTaskImpl {
 	private entries = new Map<string, PresentationEntry>()
 	constructor() { super() }
@@ -167,7 +178,14 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		const blocks: MarkdownTextRenderBlock[] = []
 		const sources: string[] = []
 		for (let i = 0; i < raw.length; i++) {
+			// #ifdef APP-HARMONY
+			// Completion only changes a block which was previously incomplete.
+			const finalizesBlock = entry.done && !raw[i].isComplete && raw[i].kind != 'math' && raw[i].kind != 'mermaid'
+			const signature = (JSON.stringify(raw[i]) ?? '') + ':' + finalizesBlock.toString()
+			// #endif
+			// #ifndef APP-HARMONY
 			const signature = (JSON.stringify(raw[i]) ?? '') + ':' + entry.done.toString()
+			// #endif
 			sources.push(signature)
 			const postprocess = raw[i].kind == 'html' || raw[i].kind == 'table'
 			if (i < entry.sources.length && signature == entry.sources[i] && !(postprocess && entry.contextDirty)) {
@@ -199,6 +217,9 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 				// #endif
 			}
 			if (block.kind == 'html') block.html = prepareUniAiMdHtml(block.html, block.isComplete, entry.theme)
+			// #ifdef APP-HARMONY
+			if (postprocess) block.html = normalizeBlockBoundaryWhitespace(block.html)
+			// #endif
 			if (block.kind == 'table') block.table = prepareTablePresentation(block.html, block.columnWidths, block.rowTextWidths, entry.theme)
 			blocks.push(block)
 		}
