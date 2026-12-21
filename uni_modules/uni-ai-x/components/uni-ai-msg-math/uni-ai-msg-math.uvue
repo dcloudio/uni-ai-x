@@ -12,6 +12,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
     import { MarkdownToken } from '@/uni_modules/uni-cmark/utssdk/interface.uts'
     import { uiTheme } from '@/uni_modules/uni-ai-x/sdk'
     import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
@@ -60,7 +61,7 @@
     })
 
     function visibleMathWidth(): number {
-        const currentWindowWidth = mathWindowWidth.value > 0 ? mathWindowWidth.value : uni.getWindowInfo().windowWidth
+        const currentWindowWidth = mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
         return Math.max(160, Math.min(currentWindowWidth, 800) - 90)
     }
 

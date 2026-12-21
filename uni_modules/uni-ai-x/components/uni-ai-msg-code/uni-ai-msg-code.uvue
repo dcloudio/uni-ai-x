@@ -19,6 +19,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 import utils from '@/uni_modules/uni-ai-x/sdk/utils.uts'
 import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
@@ -48,7 +49,7 @@ const contentWidthStyle = computed((): string => {
 	}
 	// iOS 原生 rich-text 的 Metal 视口按「逻辑宽 × pixelRatio」申请纹理，超过 8192 像素会直接
 	// abort 闪退。这里把宽度钳制在安全上限，避免超长代码行把纹理顶爆。
-	const scale = uni.getWindowInfo().pixelRatio
+	const scale = getAiWindowInfo().pixelRatio
 	const safeScale = scale > 0 ? scale : 1
 	const maxWidth = Math.floor((8192 - 64) / safeScale)
 	const width = Math.min(Math.ceil(longest + 32), maxWidth)

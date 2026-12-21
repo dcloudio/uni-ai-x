@@ -10,6 +10,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import { TablePresentation } from '@/uni_modules/uni-ai-x/sdk/table-presentation.uts'
 	import { openWebLink } from '@/uni_modules/uni-ai-x/sdk/open-web-link.uts'
 	import { citationNumber } from '@/uni_modules/uni-ai-x/sdk/search-citations.uts'
@@ -25,7 +26,7 @@
 	// 给超宽表格加 max-width 上限，避免绘制脚本把纹理顶爆而闪退。
 	const richTextStyle = computed((): string => {
 		// #ifdef APP-IOS
-		const scale = uni.getWindowInfo().pixelRatio
+		const scale = getAiWindowInfo().pixelRatio
 		const safeScale = scale > 0 ? scale : 1
 		const maxWidth = Math.floor((8192 - 64) / safeScale)
 		return props.presentation.richTextStyle + 'max-width:' + maxWidth.toString() + 'px;'

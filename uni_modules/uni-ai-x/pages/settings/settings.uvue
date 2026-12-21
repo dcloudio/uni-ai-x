@@ -3,6 +3,12 @@
 </template>
 
 <script setup lang="uts">
+	import { getAiWindowInfo, invalidateAiWindowInfo, refreshAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
+	onShow(() => { getAiWindowInfo() })
+	onHide(invalidateAiWindowInfo)
+	onResize((event: OnResizeOptions) => {
+		refreshAiWindowInfo(event.size.windowWidth, event.size.windowHeight)
+	})
 	const settingsRef = ref<ComponentPublicInstance | null>(null)
 	onBackPress((): boolean => settingsRef.value?.$callMethod('dismissPopup') == true)
 </script>

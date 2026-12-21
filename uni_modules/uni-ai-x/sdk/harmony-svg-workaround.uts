@@ -1,3 +1,4 @@
+import { getAiWindowInfo } from './window-info.uts'
 // #ifdef APP-ANDROID
 import { prepareAndroidSvgSource } from '@/uni_modules/uni-ai-x'
 // #endif
@@ -119,7 +120,7 @@ export function getHarmonySvgWorkaroundConfig(): HarmonySvgWorkaroundConfig {
 	let sdkApiVersion = 0
 	let useFileSource = false
 	// #ifdef APP-HARMONY
-	rasterScale = Math.max(1, Math.min(uni.getWindowInfo().pixelRatio, 3))
+	rasterScale = Math.max(1, Math.min(getAiWindowInfo().pixelRatio, 3))
 	enabled = true
 	sdkApiVersion = getHarmonySdkApiVersion()
 	useFileSource = sdkApiVersion < HARMONY_NATIVE_DATA_URL_MIN_API

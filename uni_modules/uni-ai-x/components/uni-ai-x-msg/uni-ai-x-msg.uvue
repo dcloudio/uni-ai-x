@@ -86,6 +86,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 	import uniAiGenerationStatus from '@/uni_modules/uni-ai-x/components/uni-ai-generation-status.uvue'
 	import {uniAi, MsgItem, messageToolBarVisible, calendarConfirmationRevision, uiTheme} from '@/uni_modules/uni-ai-x/sdk'
@@ -103,7 +104,7 @@
 	})
 	function blockImageStyle(block: MarkdownTextRenderBlock): string {
 		return messageImageStyle(block.svgWidth, block.svgHeight,
-			mathWindowWidth.value > 0 ? mathWindowWidth.value : uni.getWindowInfo().windowWidth)
+			mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth)
 	}
 	import msgToolBar from '@/uni_modules/uni-ai-x/components/msg-tool-bar.uvue'
 	import uniAiMsgHtmlTable from '@/uni_modules/uni-ai-x/components/uni-ai-msg-html-table/uni-ai-msg-html-table.uvue'

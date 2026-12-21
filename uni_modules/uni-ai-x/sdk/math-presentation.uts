@@ -1,4 +1,5 @@
-import { ref } from 'vue'
+import { aiWindowInfo, getAiWindowInfo } from './window-info.uts'
+import { computed } from 'vue'
 import { beginMessageRenderTask, finishMessageRenderTask } from './message-render-tasks.uts'
 import { MsgItem } from '../types.uts'
 import { MarkdownHtmlBlock } from '@/uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts'
@@ -18,17 +19,14 @@ export type MathPresentation = {
 	sourceText?: string
 }
 
-export const mathWindowWidth = ref<number>(0)
-export function updateMathLayout(width: number) {
-	if (width > 0 && mathWindowWidth.value != width) mathWindowWidth.value = width
-}
+export const mathWindowWidth = computed<number>(() => aiWindowInfo.value?.windowWidth ?? 0)
 
 export const emptyMathPresentation: MathPresentation = { src: '', width: 1, height: 44, sourceWidth: '160px', sourceHeight: '44px' }
 
 export function buildMathPresentation(block: MarkdownHtmlBlock): MathPresentation {
-	if (mathWindowWidth.value == 0) updateMathLayout(uni.getWindowInfo().windowWidth)
+	const windowWidth = mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
 	const lines = block.text.split('\n')
-	const visibleWidth = Math.max(160, Math.min(mathWindowWidth.value, 800) - 90)
+	const visibleWidth = Math.max(160, Math.min(windowWidth, 800) - 90)
 	const width = Math.max(1, Math.min(estimateMaxLineTextWidth(lines, 14, 'mono') + 28, visibleWidth))
 	let lineCount = 0
 	for (let i = 0; i < lines.length; i++) {

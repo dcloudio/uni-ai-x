@@ -21,6 +21,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 import uniAiGenerationStatus from '@/uni_modules/uni-ai-x/components/uni-ai-generation-status.uvue'
 import { uiTheme } from '@/uni_modules/uni-ai-x/sdk'
@@ -64,7 +65,7 @@ useMessageRenderTask(() => props.messageId ?? '', () => 'mermaid-image:' + props
 	() => false,
 	() => props.src.length > 0 ? uiTheme.value + ':' + props.src : '')
 const imageStyle = computed<string>(() => mermaidPreviewStyle(props.imageWidth ?? 0, props.imageHeight ?? 0,
-	mathWindowWidth.value > 0 ? mathWindowWidth.value : uni.getWindowInfo().windowWidth))
+	mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth))
 
 function previewMermaidImage() {
 	// #ifdef WEB

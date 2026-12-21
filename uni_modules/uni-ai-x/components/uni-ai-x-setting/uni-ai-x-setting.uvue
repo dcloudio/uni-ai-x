@@ -110,6 +110,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 	import {uniAi, uiTheme, getLlmDisplayName} from '@/uni_modules/uni-ai-x/sdk';
 	import {Theme} from '@/uni_modules/uni-ai-x/types.uts';
@@ -213,10 +214,16 @@
         return tr('问答、创作与任务处理', 'Questions, writing and tasks')
     }
 
-	const openModelPopup = () => {
+	function updateModelListHeight() {
         let count = 0
         providerNameList.forEach((provider: string) => { count += llmModelMap.get(provider)?.models.length ?? 0 })
-        modelListHeight.value = Math.min(count * 112 + providerNameList.length * 36, Math.floor(uni.getWindowInfo().windowHeight * 0.56)) + 'px'
+        modelListHeight.value = Math.min(count * 112 + providerNameList.length * 36, Math.floor(getAiWindowInfo().windowHeight * 0.56)) + 'px'
+	}
+	watch(() => getAiWindowInfo().windowHeight, () => {
+		if (modelPopupVisible.value) updateModelListHeight()
+	})
+	const openModelPopup = () => {
+		updateModelListHeight()
 		modelPopupVisible.value = true
 		modelPopupRef.value?.$callMethod('open')
 	}

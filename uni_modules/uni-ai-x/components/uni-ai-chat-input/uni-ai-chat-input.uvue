@@ -50,6 +50,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import { composerState } from '@/uni_modules/uni-ai-x/sdk/composer-state.uts'
 	import uniAiVoiceInput from '../uni-ai-voice-input.uvue'
 	import uniAiAttachmentPanel from '../uni-ai-attachment-panel.uvue'
@@ -70,10 +71,14 @@
 
 	const voiceHolding = computed<boolean>(() => composerState.voicePhase == 'starting' || composerState.voicePhase == 'recording')
 	const keyboardHeight = ref<number>(0)
-    const composerSafeBottom = ref<number>(0)
-    // #ifdef APP-ANDROID
-    composerSafeBottom.value = uni.getWindowInfo().safeAreaInsets.bottom
-    // #endif
+    const composerSafeBottom = computed<number>(() => {
+        // #ifdef APP-ANDROID
+        return getAiWindowInfo().safeAreaBottom
+        // #endif
+        // #ifndef APP-ANDROID
+        return 0
+        // #endif
+    })
 	const isFullscreen = ref<boolean>(false)
 	const isFullscreenLayout = ref<boolean>(false)
 	const inputFocused = ref<boolean>(false)
@@ -136,6 +141,13 @@
 		}
 	}
 
+	watch(() => getAiWindowInfo(), (info) => {
+		if (!isFullscreen.value) return
+		fullscreenInputWidth.value = info.windowWidth + 'px'
+		expandedTextareaHeight.value = info.windowHeight + 'px'
+		chatInputHeight.value = (info.windowHeight - info.statusBarHeight) + 'px'
+	})
+
 	function prepareFullscreenToggle() {
 		keepKeyboardForToggle.value = true
 		restoreFocusAfterToggle.value = inputFocused.value
@@ -153,12 +165,13 @@
 			const currentHeight = chatInput?.getBoundingClientRect().height ?? 0
 			normalChatInputHeight = currentHeight > 0 ? currentHeight + 'px' : 'auto'
 			chatInputHeight.value = normalChatInputHeight
-			fullscreenInputWidth.value = uni.getWindowInfo().windowWidth + 'px'
+			const windowInfo = getAiWindowInfo()
+			fullscreenInputWidth.value = windowInfo.windowWidth + 'px'
 			isFullscreenLayout.value = true
-			expandedTextareaHeight.value = uni.getWindowInfo().windowHeight + 'px'
+			expandedTextareaHeight.value = windowInfo.windowHeight + 'px'
 			nextTick(() => {
-				const windowInfo = uni.getWindowInfo()
-				chatInputHeight.value = (windowInfo.windowHeight - windowInfo.statusBarHeight) + 'px'
+				const current = getAiWindowInfo()
+				chatInputHeight.value = (current.windowHeight - current.statusBarHeight) + 'px'
 			})
 		} else {
 			layoutTransitioning.value = true

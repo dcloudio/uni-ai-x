@@ -22,6 +22,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo, invalidateAiWindowInfo, refreshAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiMenu from '@/uni_modules/uni-ai-x/components/uni-ai-menu.uvue'
 	// #ifdef APP-ANDROID
 	import uniAiOfficialFeatureSwitch from '@/uni_modules/uni-ai-x/components/uni-ai-official-feature-switch.uvue'
@@ -35,9 +36,9 @@
 	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
 	uniAi.initializeSettings()
 	uniAi.restoreLanguage()
-	onShow(() => { uniAi.restoreLanguage() })
-	import { updateMathLayout } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
-	updateMathLayout(uni.getWindowInfo().windowWidth)
+	onShow(() => { getAiWindowInfo(); uniAi.restoreLanguage() })
+	onHide(invalidateAiWindowInfo)
+	getAiWindowInfo()
 	import { clearCodeHighlightCache, releaseCodeHighlightSessions } from '@/uni_modules/uni-ai-x/sdk/parseCode.uts'
 	// #ifdef APP-ANDROID
 	import { releaseAllUniAiMdStreams } from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
@@ -65,7 +66,7 @@
 		previous?.msgList.forEach((msg: MsgItem) => { releaseCodeHighlightSessions(msg._id, true) })
 	}, { flush: 'sync' })
 	onResize((event: OnResizeOptions) => {
-		updateMathLayout(event.size.windowWidth)
+		refreshAiWindowInfo(event.size.windowWidth, event.size.windowHeight)
 	})
 	// #ifdef APP
 	import checkUpdate from '@/uni_modules/uni-upgrade-center-app/utils/check-update'

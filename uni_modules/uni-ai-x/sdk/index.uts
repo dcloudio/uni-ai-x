@@ -1,3 +1,4 @@
+import { getAiWindowInfo } from './window-info.uts'
 import { reactive, watch, nextTick, ref } from 'vue';
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 import { uniAiMdStreamSetContext } from './uni-ai-md-stream-store.uts'
@@ -538,7 +539,7 @@ class UniAi {
 	prepareMessagePresentation(msg: MsgItem): Promise<void> {
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 		uniAiMdStreamSetTheme(uiTheme.value)
-		uniAiMdStreamSetLayoutWidth(uni.getWindowInfo().windowWidth)
+		uniAiMdStreamSetLayoutWidth(getAiWindowInfo().windowWidth)
 		const restoration = uniAiMdStreamBindMessage(msg, (message: MsgItem) => { this.storageManager.updateStreamingMessage(message) })
 		// #endif
 		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -605,7 +606,7 @@ class UniAi {
 	constructor() {
 		initUiTheme()
 		// #ifdef APP-ANDROID || APP-IOS
-		uniAiMdStreamSetLayoutWidth(uni.getWindowInfo().windowWidth)
+		uniAiMdStreamSetLayoutWidth(getAiWindowInfo().windowWidth)
 		this.storageLoading = true
 		this.storageReady = this.loadDataFromNewStorage()
 		// #endif
