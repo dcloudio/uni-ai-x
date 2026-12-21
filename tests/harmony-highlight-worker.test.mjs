@@ -256,3 +256,63 @@ test('Harmony publishes consecutive worker HTML patches together on the next fra
   assert.equal(failed[0].codeHtml, '<pre>before error</pre>');
   assert.equal(failed[1].kind, 'render-error');
 });
+
+test('Harmony coalesces streaming preparation and flushes completion without waiting for the timer', async () => {
+  const submissions = [];
+  const timers = new Map();
+  let timerId = 0;
+  const api = loadUts('uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts',
+    ['uniAiMdStreamApply', 'uniAiMdStreamMarkComplete', 'uniAiMdStreamRelease', 'uniAiMdStreamSetTheme'], {
+      ref: value => ({ value }), reactive: value => value,
+      UniAiMdHtmlStreamAdapter: class { reset() {} },
+      prepareAndroidPresentation: (id, ops, done, theme) => submissions.push({ id, ops, done, theme }),
+      setTimeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
+      clearTimeout: id => timers.delete(id),
+      forgetMessageRenderTasks() {}, releaseAndroidPresentation() {}, releaseCodeHighlightSessions() {},
+    }, flags);
+  const apply = (id, content) => api.uniAiMdStreamApply(id, [{ op: 3, kind: 'html', content, index: 0 }]);
+  const tick = () => { const pending = [...timers.values()]; timers.clear(); pending.forEach(({ callback }) => callback()); };
+
+  apply('m', 'first');
+  await turn();
+  assert.equal(submissions.length, 1);
+  apply('m', 'second');
+  apply('m', 'third');
+  await turn();
+  assert.equal(submissions.length, 1);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].delay, 75);
+  tick();
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(Array.from(submissions[1].ops, op => op.content), ['second', 'third']);
+
+  apply('m', 'last');
+  api.uniAiMdStreamMarkComplete('m');
+  await turn();
+  assert.equal(timers.size, 0);
+  assert.equal(submissions.length, 3);
+  assert.equal(submissions[2].done, true);
+  assert.deepEqual(Array.from(submissions[2].ops, op => op.content), ['last']);
+
+  apply('released', 'first');
+  await turn();
+  apply('released', 'discarded');
+  const stale = [...timers.values()][0].callback;
+  api.uniAiMdStreamRelease('released');
+  assert.equal(timers.size, 0);
+  stale();
+  assert.equal(submissions.length, 4);
+
+  apply('rebuild', 'first');
+  await turn();
+  apply('rebuild', 'discarded');
+  const oldTheme = [...timers.values()][0].callback;
+  api.uniAiMdStreamSetTheme('dark');
+  assert.equal(timers.size, 0);
+  apply('rebuild', 'new theme');
+  oldTheme();
+  await turn();
+  assert.equal(submissions.length, 6);
+  assert.equal(submissions[5].theme, 'dark');
+  assert.deepEqual(Array.from(submissions[5].ops, op => op.content), ['new theme']);
+});

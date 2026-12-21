@@ -57,6 +57,7 @@ type UniAiMdStreamEntry = {
 	workerBlocks: MarkdownTextRenderBlock[]
 	publishFrame: number
 	pendingPresentation: { blocks: MarkdownTextRenderBlock[], version: number } | null
+	preparationTimer: number
 	// #endif
 	body: string
 	citationIds: number[]
@@ -120,6 +121,7 @@ function entryFor(msgId: string): UniAiMdStreamEntry {
 		workerBlocks: emptyBlocks(),
 		publishFrame: 0,
 		pendingPresentation: null,
+		preparationTimer: 0,
 		// #endif
 		body: '',
 		citationIds: [],
@@ -417,6 +419,14 @@ function cancelHarmonyPublication(entry: UniAiMdStreamEntry): void {
 	entry.publishFrame = 0
 	entry.pendingPresentation = null
 }
+
+function cancelHarmonyPreparation(entry: UniAiMdStreamEntry): void {
+	if (entry.preparationTimer != 0) clearTimeout(entry.preparationTimer)
+	entry.preparationTimer = 0
+	entry.preparationQueued = false
+	entry.pendingOps = []
+	entry.pendingDone = false
+}
 // #endif
 
 function finishRefreshEntry(entry: UniAiMdStreamEntry, prepared: MarkdownTextRenderBlock[], isCurrent: () => boolean) {
@@ -488,18 +498,42 @@ function prepareAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done:
 	entry.preparationVersion += 1
 	for (const op of ops) entry.pendingOps.push({ op: op.op, kind: op.kind, content: op.content, index: op.index, unchanged: op.unchanged })
 	entry.pendingDone = entry.pendingDone || done
+	// #ifdef APP-HARMONY
+	// Worker events can arrive in separate microtasks only a millisecond apart.
+	// Batch streaming edits inside a short window, but publish the first and
+	// terminal submissions promptly (including background completion).
+	if (entry.preparationQueued) {
+		if (!entry.done || entry.preparationTimer == 0) return
+		clearTimeout(entry.preparationTimer)
+		entry.preparationTimer = 0
+	}
+	const workerId = entry.workerId
+	// #endif
+	// #ifndef APP-HARMONY
 	if (entry.preparationQueued) return
+	// #endif
 	entry.preparationQueued = true
-	// One native submission for ops, body and completion published in the same task.
-	Promise.resolve().then(() => {
-		entry.preparationQueued = false
+	const submit = () => {
 		if (streamEntries.get(entry.messageId) != entry) return
+		// #ifdef APP-HARMONY
+		if (entry.workerId != workerId || entry.failed) return
+		entry.preparationTimer = 0
+		// #endif
+		entry.preparationQueued = false
 		const pending = entry.pendingOps
 		const complete = entry.pendingDone
 		entry.pendingOps = []
 		entry.pendingDone = false
 		sendAndroidEntry(entry, pending, complete)
-	})
+	}
+	// #ifdef APP-HARMONY
+	if (entry.done || entry.preparationVersion == 1) Promise.resolve().then(submit)
+	else entry.preparationTimer = setTimeout(submit, 75)
+	// #endif
+	// #ifndef APP-HARMONY
+	// One native submission for ops, body and completion published in the same task.
+	Promise.resolve().then(submit)
+	// #endif
 }
 
 function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: boolean) {
@@ -521,6 +555,7 @@ function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: bo
 			// #ifdef APP-HARMONY
 			const pending = entry.pendingPresentation
 			cancelHarmonyPublication(entry)
+			cancelHarmonyPreparation(entry)
 			if (pending != null) entry.textBlocks = pending.blocks
 			// #endif
 			entry.failed = true
@@ -685,6 +720,7 @@ export function uniAiMdStreamSetTheme(theme: string) {
 function rebuildRestoredEntry(entry: UniAiMdStreamEntry) {
 	// #ifdef APP-HARMONY
 	cancelHarmonyPublication(entry)
+	cancelHarmonyPreparation(entry)
 	entry.workerBlocks = emptyBlocks()
 	// #endif
 	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -875,7 +911,10 @@ export function uniAiMdStreamRelease(msgId: string): void {
 	const entry = streamEntries.get(msgId)
 	if (entry != null && entry.saveRetryTimer != 0) clearTimeout(entry.saveRetryTimer)
 	// #ifdef APP-HARMONY
-	if (entry != null) cancelHarmonyPublication(entry)
+	if (entry != null) {
+		cancelHarmonyPublication(entry)
+		cancelHarmonyPreparation(entry)
+	}
 	// #endif
 	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 	if (entry != null) {
