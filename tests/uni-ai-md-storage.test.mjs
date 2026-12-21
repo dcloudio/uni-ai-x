@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import vm from 'node:vm';
 import { loadUts } from './uts-loader.mjs';
 
 const message = () => ({ _id: 'm', chat_id: 'c', from_uid: 'uni-ai', body: 'hello', rendered: false,
@@ -61,4 +64,50 @@ test('iOS queues async message persistence and history reads in order', async ()
   storage.removeMessagesInBackground('c', ['m']);
   assert.equal((await storage.getChatMessagesAsync('c')).length, 0);
   assert.equal(data.has('uni-ai-msg-m'), false);
+});
+
+function harmonyCompletionHarness() {
+  const source = readFileSync(new URL('../uni_modules/uni-ai-x/sdk/index.uts', import.meta.url), 'utf8');
+  const method = source.slice(source.indexOf('\tanswerQuestion('), source.indexOf('\n\tgetMsgToAi('));
+  let callbacks;
+  const writes = [];
+  const msg = message();
+  const api = vm.runInNewContext(stripTypeScriptTypes(`new (class { ${method}\n })()`), {
+    requestAiRunner: null,
+    getAiRequestRunnerFactory: () => value => { callbacks = value; return {}; },
+    uniAiMdStreamMarkComplete() {},
+  });
+  const save = value => writes.push({ body: value.body, rendered: value.rendered });
+  Object.assign(api, {
+    answerGeneration: 1, currentChat: { id: 'c', state: 'processing', msgList: [msg] },
+    abortRequest() {}, emitBeforeRequestAi() {}, updateChatUpdateTime() {}, getMsgToAi: () => [],
+    clearPendingMsgSave() {}, flushMsg2Storage: save, storageManager: { updateStreamingMessage: save },
+  });
+  api.answerQuestion(msg);
+  return { callbacks, writes, api };
+}
+
+test('Harmony completion and immediate rendered callbacks save the final message once', async () => {
+  const { callbacks, writes } = harmonyCompletionHarness();
+  callbacks.onState('completed');
+  callbacks.onRendered(true);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ body: 'hello', rendered: true }]);
+});
+
+test('Harmony completion without a rendered callback still persists the original message', async () => {
+  const { callbacks, writes, api } = harmonyCompletionHarness();
+  callbacks.onState('completed');
+  api.answerGeneration++;
+  api.currentChat = { id: 'other', state: 'none', msgList: [] };
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ body: 'hello', rendered: false }]);
+});
+
+test('Harmony stop still persists synchronously', async () => {
+  const { callbacks, writes } = harmonyCompletionHarness();
+  callbacks.onState('stop');
+  assert.deepEqual(writes, [{ body: 'hello', rendered: true }]);
+  await Promise.resolve();
+  assert.equal(writes.length, 1);
 });

@@ -1157,6 +1157,9 @@ class UniAi {
 			const chat = this.currentChat
 			return this.answerGeneration == answerGeneration && chat != null && chat.id == aiMsgItem.chat_id && this.activeAnswerMsg == aiMsgItem
 		}
+		// #ifdef APP-HARMONY
+		let completionSavePending = false
+		// #endif
 		const runnerCallbacks: RequestAiRunnerCallbacks = {
 			onContentFilter: () => {
 				if (!isActiveAiMsg()) return
@@ -1244,6 +1247,21 @@ class UniAi {
 				if (state == 'completed' || state == 'stop') {
 					this.streamingAiMsg = null
 				}
+				// #ifdef APP-HARMONY
+				// The runner normally emits onRendered immediately after completion.
+				// Allow that callback to persist both changes in a single write.
+				if (state == 'completed') {
+					this.clearPendingMsgSave()
+					completionSavePending = true
+					Promise.resolve().then(() => {
+						if (!completionSavePending) return
+						completionSavePending = false
+						this.storageManager.updateStreamingMessage(aiMsgItem)
+					})
+					return
+				}
+				completionSavePending = false
+				// #endif
 				this.flushMsg2Storage(aiMsgItem)
 			},
 			onErrorMsg: (errorMsg: string) => {
@@ -1255,6 +1273,9 @@ class UniAi {
 				if (!isActiveAiMsg()) return
 				aiMsgItem.rendered = rendered
 				this.flushMsg2Storage(aiMsgItem)
+				// #ifdef APP-HARMONY
+				completionSavePending = false
+				// #endif
 			},
 			onChatTitle: (title: string) => {
 				if (!isActiveAiMsg()) return
