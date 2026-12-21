@@ -46,6 +46,7 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
   const frames = new Map();
   const idleTimers = new Map();
   let frameId = 0, frameTime = 0;
+  let wallFrameTime = 1000, executingFrame = false;
   const api = vm.runInNewContext('(function(){' + stripTypeScriptTypes(source) +
     '\nreturn { scrollToLastMsg, cancelBottomScroll, onScrollButtonClick, wakeIdleBottomFollow: typeof wakeIdleBottomFollow === "function" ? wakeIdleBottomFollow : undefined, startFollow() { followChatId = chatActiveId.value; startBottomFollow(); }, setNavigatingStreaming(value) { enteredStreamingChat = value; }, startDemo() { markdownDemoChatId = chatActiveId.value; } }; })()', {
     viewDisposed: false, chatActiveId, scrollTop, scrollWithAnimation, scrollHasOverflow, scrollInBottom,
@@ -61,6 +62,7 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
     computed: getter => ({ get value() { return getter(); } }), tr: text => text,
     hasMessageRenderTasks: () => false,
     setIsInScrollBottom() {}, nextTick: () => Promise.resolve(), setInterval, clearInterval,
+    Date: { now: () => executingFrame ? wallFrameTime : Date.now() },
     setTimeout(callback, delay) {
       if (delay !== 80) return setTimeout(callback, delay);
       const id = ++frameId;
@@ -74,19 +76,24 @@ function controller(pendingPresentation = false, quantizedScroll = false, platfo
       get scrollTop() { return layout.top; }, set scrollTop(top) { setTop(top); },
       getBoundingClientRect: () => ({ height: 500 }) }) },
   });
+  function advanceFrame(timestampDelta, wallDelta) {
+    frameTime += timestampDelta;
+    wallFrameTime += wallDelta;
+    for (const [id, { callback, deadline }] of idleTimers) {
+      if (deadline > frameTime) continue;
+      idleTimers.delete(id);
+      callback();
+    }
+    const pending = [...frames.values()];
+    frames.clear();
+    executingFrame = true;
+    try { pending.forEach(callback => callback(frameTime)); }
+    finally { executingFrame = false; }
+  }
   return { ...api, layout, chatActiveId, commands, reactiveCommands, animatedCommands, scrollInBottom, message, display, uniAi,
+    frameWithDeltas: advanceFrame,
     frames(count) {
-      for (let i = 0; i < count; i++) {
-        frameTime += 16;
-        for (const [id, { callback, deadline }] of idleTimers) {
-          if (deadline > frameTime) continue;
-          idleTimers.delete(id);
-          callback();
-        }
-        const pending = [...frames.values()];
-        frames.clear();
-        pending.forEach(callback => callback(frameTime));
-      }
+      for (let i = 0; i < count; i++) advanceFrame(16, 16);
     },
     setState(value) { state.value = value; stateChanged(value); },
     sendUserMessage(id = 'user-2') {
@@ -229,6 +236,19 @@ test('Harmony preserves visible row identity while successors are unpublished', 
   api.frame();
   assert.notEqual(api.value(), current);
   assert.deepEqual(api.keys(), ['user', 'first', 'second']);
+});
+
+test('Harmony delayed VSync cannot cause a burst of catch-up scroll movement', () => {
+  const api = controller(false, false, 'APP-HARMONY');
+  api.layout.height = 5000;
+  api.startFollow();
+  for (let i = 0; i < 65; i++) api.frameWithDeltas(8.37, 8);
+  const before = api.layout.top;
+  api.frameWithDeltas(8.37, 34);
+  const delayed = api.layout.top;
+  api.frameWithDeltas(33.48, 5);
+  assert.ok(delayed - before > 0 && delayed - before <= 8.4);
+  assert.ok(api.layout.top - delayed > 0 && api.layout.top - delayed <= 4);
 });
 
 test('Harmony cancels pending frame publication when leaving the streaming conversation', () => {

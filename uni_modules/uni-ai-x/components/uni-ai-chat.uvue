@@ -859,6 +859,9 @@
 	// #endif
 	// #ifdef APP-HARMONY
 	let bottomFollowIdleTimer = 0
+	let bottomFollowWallTime = 0
+	const bottomFollowFrameIntervals: number[] = []
+	let bottomFollowFrameIntervalIndex = 0
 	function wakeIdleBottomFollow() {
 		if (bottomFollowIdleTimer == 0 || !bottomFollowEnabled) return
 		clearTimeout(bottomFollowIdleTimer)
@@ -922,7 +925,27 @@
 	function advanceBottomFollow(timestamp: number) {
 		bottomFollowFrame = 0
 		if (!bottomFollowEnabled || viewDisposed || followChatId != chatActiveId.value) return
+		// #ifdef APP-HARMONY
+		// Delayed VSync callbacks can arrive close together with distant frame timestamps.
+		// Use the actual callback interval, limiting each movement to the recent display cadence.
+		const now = Date.now()
+		const first = bottomFollowLastTime == 0
+		const rafDelta = first ? 16 : timestamp - bottomFollowLastTime
+		const actualDelta = first ? 16 : now - bottomFollowWallTime
+		if (!first && rafDelta >= 4) {
+			const sample = Math.min(32, rafDelta)
+			if (bottomFollowFrameIntervals.length < 8) bottomFollowFrameIntervals.push(sample)
+			else bottomFollowFrameIntervals[bottomFollowFrameIntervalIndex] = sample
+			bottomFollowFrameIntervalIndex = (bottomFollowFrameIntervalIndex + 1) % 8
+		}
+		let nominal = bottomFollowFrameIntervals.length == 0 ? 16 : 32
+		for (const sample of bottomFollowFrameIntervals) nominal = Math.min(nominal, sample)
+		const elapsed = Math.min(32, nominal * 1.25, Math.max(1, actualDelta))
+		bottomFollowWallTime = now
+		// #endif
+		// #ifndef APP-HARMONY
 		const elapsed = bottomFollowLastTime == 0 ? 16 : Math.min(32, Math.max(1, timestamp - bottomFollowLastTime))
+		// #endif
 		bottomFollowLastTime = timestamp
 		// #ifdef APP-HARMONY
 		const list = followList.value ?? uni.getElementById('msg-list')
@@ -995,6 +1018,10 @@
 	function startBottomFollow() {
 		if (bottomFollowEnabled || followChatId.length == 0 || followChatId != chatActiveId.value) return
 		bottomFollowEnabled = true
+		// #ifdef APP-HARMONY
+		bottomFollowFrameIntervals.length = 0
+		bottomFollowFrameIntervalIndex = 0
+		// #endif
 		// #ifndef MP-WEIXIN
 		bottomFollowLastTime = 0
 		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
