@@ -583,6 +583,9 @@
 		// otherwise invalidated historical rows read the loop's final message.
 		return computed<ChatRenderItem[]>(() => buildMessageRows(msg))
 	}
+	// #ifdef APP-HARMONY
+	let lastAllRenderItems = [] as ChatRenderItem[]
+	// #endif
 	const allRenderItems = computed<ChatRenderItem[]>(() => {
 		const items: ChatRenderItem[] = []
 		for (const msg of msgList.value) {
@@ -593,7 +596,13 @@
 			}
 			items.push(...cached.rows.value)
 		}
+		// #ifdef APP-HARMONY
+		lastAllRenderItems = reuseRenderItems(items, lastAllRenderItems)
+		return lastAllRenderItems
+		// #endif
+		// #ifndef APP-HARMONY
 		return items
+		// #endif
 	})
 	const chatActiveId = computed<string>(() => {
 		return uniAi.chat.activeId
@@ -636,19 +645,33 @@
 		return limit < items.length && items[limit].msg._id == replyId ? limit : items.length
 	})
 
+	// #ifdef APP-HARMONY
+	// Keep the native list's input stable when only unpublished content changes.
+	function reuseRenderItems(next: ChatRenderItem[], previous: ChatRenderItem[]): ChatRenderItem[] {
+		return next.length == previous.length && next.every((row: ChatRenderItem, index: number): boolean => row == previous[index]) ? previous : next
+	}
+	let lastDesiredRenderItems = [] as ChatRenderItem[]
+	let lastPublishedRenderItems = [] as ChatRenderItem[]
+	// #endif
 	const desiredRenderItemList = computed<ChatRenderItem[]>(() => {
 		const items = allRenderItems.value
 		const limit = streamRowLimit.value
+		// #ifdef APP-HARMONY
+		lastDesiredRenderItems = reuseRenderItems(limit < items.length ? items.slice(0, limit) : items, lastDesiredRenderItems)
+		return lastDesiredRenderItems
+		// #endif
+		// #ifndef APP-HARMONY
 		return limit < items.length ? items.slice(0, limit) : items
+		// #endif
 	})
 
 	// #ifdef APP-HARMONY
 	const renderItemList = computed<ChatRenderItem[]>(() => {
 		const items = desiredRenderItemList.value
-		if (!orderStreamRows.value) return items
 		const replyId = uniAi.lastAiMsg?._id
-		if (replyId == null) return items
-		return items.filter((row: ChatRenderItem): boolean => !row.isAi || row.msg._id != replyId || publishedStreamRowKeys.value.has(row.key))
+		const next = !orderStreamRows.value || replyId == null ? items : items.filter((row: ChatRenderItem): boolean => !row.isAi || row.msg._id != replyId || publishedStreamRowKeys.value.has(row.key))
+		lastPublishedRenderItems = reuseRenderItems(next, lastPublishedRenderItems)
+		return lastPublishedRenderItems
 	})
 	function releaseNextStreamRow() {
 		streamRowFrame = 0

@@ -139,6 +139,7 @@ function streamingRows(platform = 'APP-ANDROID') {
   };
   return {
     heights,
+    value: () => rows.value,
     keys: () => Array.from(rows.value, row => row.key),
     frame() {
       const pending = [...frames.values()]; frames.clear();
@@ -147,7 +148,7 @@ function streamingRows(platform = 'APP-ANDROID') {
     setState(value) { state.value = value; flush(); },
     switchChat() { uniAi.chat.activeId = 'other-chat'; flush(); },
     add(...keys) {
-      allRenderItems.value.push(...keys.map(key => ({ key, id: key, msg: message, isAi: true })));
+      allRenderItems.value = [...allRenderItems.value, ...keys.map(key => ({ key, id: key, msg: message, isAi: true }))];
       flush();
     },
     advance(ms) {
@@ -214,6 +215,20 @@ test('Harmony mounts a burst of newly released AI rows at one row per frame', ()
   assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula']);
   api.frame();
   assert.deepEqual(api.keys(), ['user', 'tasks', 'table', 'formula', 'code']);
+});
+
+test('Harmony preserves visible row identity while successors are unpublished', () => {
+  const api = streamingRows('APP-HARMONY');
+  api.setState('processing');
+  api.add('first', 'second');
+  api.frame();
+  const current = api.value();
+  api.add('third');
+  assert.equal(api.value(), current);
+  api.advance(500);
+  api.frame();
+  assert.notEqual(api.value(), current);
+  assert.deepEqual(api.keys(), ['user', 'first', 'second']);
 });
 
 test('Harmony cancels pending frame publication when leaving the streaming conversation', () => {
