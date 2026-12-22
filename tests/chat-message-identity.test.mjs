@@ -70,16 +70,20 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   }).join('\n');
   const message = { _id: 'math-message', from_uid: 'uni-ai', body: 'sample', rendered: true };
   let blocks = Array.from({ length: 60 }, (_, i) => ({ kind: 'math', key: 'math-' + i }));
+  let thought = '';
+  let rowLookups = 0;
+  const rowCache = new Map();
+  rowCache.get = key => { rowLookups++; return Map.prototype.get.call(rowCache, key); };
   const layouts = loadUts('uni_modules/uni-ai-x/sdk/image-layout.uts', ['prepareMathViewLayout', 'prepareImageViewStyle']);
   const context = {
     ...layouts,
     uniAi: { lastAiMsg: message }, state: { value: 'completed' },
     getMarkdownBlocks: () => blocks, noBlocks: [], uniAiMdStreamIsSettled: () => true,
     hasMessageRenderTasks: () => false, hasChangedCommittedBlocks: () => false,
-    MessageDisplayState: class {}, displayStates: new Map(), messageRowCache: new Map(), rowCache: new Map(),
+    MessageDisplayState: class {}, displayStates: new Map(), messageRowCache: new Map(), rowCache,
     uiTheme: { value: 'light' }, mathWindowWidth: { value: 360 },
     readMessageDisplay: (_state, msg, prepared) => ({
-      blocks: prepared, think: '', search: null, toolStatus: '', lateSearch: null, complete: true, tailMessage: msg,
+      blocks: prepared, think: thought, search: null, toolStatus: '', lateSearch: null, complete: true, tailMessage: msg,
     }),
   };
   const build = vm.runInNewContext(`(() => { ${stripTypeScriptTypes(harmony)}; return buildMessageRows })()`, context);
@@ -93,10 +97,12 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   assert.equal(first.at(-1).itemType, 31);
 
   blocks = [...blocks, { kind: 'html', key: 'html-last' }];
+  rowLookups = 0;
   const appended = build(message);
   assert.equal(appended.length, 62);
   assert.equal(appended[60].itemType, 34);
   assert.ok(first.slice(0, 60).every((row, index) => row === appended[index]));
+  assert.equal(rowLookups, 2, 'only the new block and toolbar need row cache lookups');
   blocks = ['html', 'table', 'code', 'mermaid', 'math', 'image'].map((kind, i) => ({ kind, key: 'mixed-' + i }));
   const mixed = build(message);
   assert.deepEqual(Array.from(mixed.slice(0, -1), row => row.itemType), [134, 11, 13, 20, 26, 35]);
@@ -106,4 +112,22 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   assert.equal(resized[4].imageLayoutContext, 'light:720');
   assert.notEqual(resized[4], mixed[4]);
   assert.ok(resized[0] === mixed[0]);
+
+  blocks = [...blocks, { kind: 'mermaid', key: 'next-chart' }];
+  const secondChart = build(message);
+  assert.match(secondChart[3].key, /mermaid-0$/);
+  assert.match(secondChart[6].key, /mermaid-1$/);
+  assert.equal(secondChart[3], resized[3]);
+  blocks = blocks.map((block, index) => index === 3 ? { ...block, text: 'updated chart' } : block);
+  const changed = build(message);
+  assert.equal(changed[0], secondChart[0]);
+  assert.notEqual(changed[3], secondChart[3]);
+  assert.equal(changed[3].parts[0].block.text, 'updated chart');
+  assert.equal(changed[6].key, secondChart[6].key);
+
+  thought = 'Thinking';
+  const withThought = build(message);
+  assert.equal(withThought[0].parts[0].kind, 'think');
+  assert.equal(withThought[1].itemType, 34);
+  assert.equal(withThought[4].parts[0].block.text, 'updated chart');
 });

@@ -277,6 +277,7 @@
 		lateSearch: MessageSearch | null
 		blocks: MarkdownTextRenderBlock[]
 		rows: ChatRenderItem[]
+		blockRowStart?: number
 	}
 	const messageRowCache = new Map<string, MessageRowCache>()
 	const displayStates = new Map<string, MessageDisplayState>()
@@ -564,8 +565,24 @@
 				thought.text = display.think
 				appendNormalPart(thought)
 			}
+			const blockRowStart = items.length
 			if (blocks.length > 0) {
-				for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
+				let firstNewBlock = 0
+				// #ifdef APP-HARMONY
+				// Each prepared block has exactly one row. Reuse the unchanged prefix
+				// without allocating new parts or reconstructing their keys and styles.
+				if (cached != null && cached.msg == msg && cached.structure == structure && cached.search == display.search && cached.lateSearch == display.lateSearch && cached.blockRowStart == blockRowStart) {
+					while (firstNewBlock < blocks.length && firstNewBlock < cached.blocks.length && cached.blocks[firstNewBlock] == blocks[firstNewBlock]) {
+						const oldRow = cached.rows[blockRowStart + firstNewBlock]
+						if (oldRow == null || oldRow.parts.length != 1 || oldRow.parts[0].block != blocks[firstNewBlock]) break
+						items.push(oldRow)
+						hasAiSegment = true
+						if (blocks[firstNewBlock].kind == 'mermaid') mermaidBlockIndex++
+						firstNewBlock++
+					}
+				}
+				// #endif
+				for (let blockIndex = firstNewBlock; blockIndex < blocks.length; blockIndex++) {
 					const block = blocks[blockIndex]
 					if (isSeparateListBlock(block)) {
 						appendSeparateBlock(block)
@@ -625,7 +642,7 @@
 				// #endif
 			}
 			const rows = items.slice(rowStart)
-			messageRowCache.set(msg._id, { msg: msg, structure: structure, search: display.search, lateSearch: display.lateSearch, blocks: blocks, rows: rows } as MessageRowCache)
+			messageRowCache.set(msg._id, { msg: msg, structure: structure, search: display.search, lateSearch: display.lateSearch, blocks: blocks, rows: rows, blockRowStart: blockRowStart } as MessageRowCache)
 			if (cached != null) {
 				const liveKeys = new Set<string>()
 				rows.forEach((row: ChatRenderItem) => { liveKeys.add(row.key) })
