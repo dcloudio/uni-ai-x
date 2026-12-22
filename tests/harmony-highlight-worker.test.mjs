@@ -359,3 +359,37 @@ test('Harmony resolves static presentation and cache paths once per worker gener
   assert.equal(resolved.length, 4);
   assert.equal(workers[1].messages[0].svgDisplayRoot, 'unifile://cache/new/ai-svg-cache');
 });
+
+test('Harmony resolves snapshot asset paths once per worker generation', () => {
+  const workers = [];
+  const resolved = [];
+  const env = { USER_DATA_PATH: 'unifile://data', CACHE_PATH: 'unifile://cache' };
+  const { requestSnapshotWork } = loadUts('uni_modules/uni-ai-x/utssdk/runtime/snapshot-worker.uts', ['requestSnapshotWork'], {
+    uni: { env, createWorker() {
+      const worker = { messages: [], onMessage(listener) { this.receive = listener; }, onError(listener) { this.fail = listener; },
+        postMessage(message) { this.messages.push(message); }, terminate() {} };
+      workers.push(worker);
+      return worker;
+    } },
+    realHarmonyAssetPath(path) { resolved.push(path); return '/sandbox/' + path; },
+    setTimeout: () => 1, clearTimeout() {}, console: { error() {} },
+  }, flags);
+  const request = () => requestSnapshotWork({ action: 'persist' }, () => {});
+  request(); request(); request();
+  assert.equal(resolved.length, 2);
+  workers[0].receive({ action: 'ready' });
+  request();
+  assert.equal(resolved.length, 2);
+  assert.equal(workers[0].messages.length, 4);
+  for (const message of workers[0].messages) {
+    assert.equal(message.assetRoot, '/sandbox/unifile://data/ai-render-assets/');
+    assert.equal(message.assetDisplayRoot, 'unifile://data/ai-render-assets/');
+    assert.equal(message.assetCacheRoot, '/sandbox/unifile://cache');
+  }
+  workers[0].fail('worker failure');
+  env.USER_DATA_PATH = 'unifile://data/new';
+  request();
+  workers[1].receive({ action: 'ready' });
+  assert.equal(resolved.length, 4);
+  assert.equal(workers[1].messages[0].assetDisplayRoot, 'unifile://data/new/ai-render-assets/');
+});

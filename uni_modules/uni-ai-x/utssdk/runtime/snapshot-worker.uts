@@ -1,6 +1,8 @@
 // #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
 // #ifdef APP-HARMONY
 import { realHarmonyAssetPath } from './app-harmony/asset-path.ets'
+type SnapshotPaths = { assetRoot: string, assetDisplayRoot: string, assetCacheRoot: string }
+let snapshotPaths: SnapshotPaths | null = null
 // #endif
 let worker: Worker | null = null
 let ready = false
@@ -14,9 +16,17 @@ const timers = new Map<number, number>()
 @UTSJS.keepAlive
 export function requestSnapshotWork(request: UTSJSONObject, callback: (result: UTSJSONObject) => void) {
 	// #ifdef APP-HARMONY
-	request['assetRoot'] = realHarmonyAssetPath(uni.env.USER_DATA_PATH + '/ai-render-assets/')
-	request['assetDisplayRoot'] = uni.env.USER_DATA_PATH + '/ai-render-assets/'
-	request['assetCacheRoot'] = realHarmonyAssetPath(uni.env.CACHE_PATH)
+	if (snapshotPaths == null) {
+		const assetDisplayRoot = uni.env.USER_DATA_PATH + '/ai-render-assets/'
+		snapshotPaths = {
+			assetRoot: realHarmonyAssetPath(assetDisplayRoot),
+			assetDisplayRoot: assetDisplayRoot,
+			assetCacheRoot: realHarmonyAssetPath(uni.env.CACHE_PATH)
+		}
+	}
+	request['assetRoot'] = snapshotPaths!.assetRoot
+	request['assetDisplayRoot'] = snapshotPaths!.assetDisplayRoot
+	request['assetCacheRoot'] = snapshotPaths!.assetCacheRoot
 	// #endif
 	if (worker == null) {
 		const created = uni.createWorker('uni_modules/uni-ai-x/workers/aiSnapshotWorkerTask.uts')
@@ -47,6 +57,9 @@ export function requestSnapshotWork(request: UTSJSONObject, callback: (result: U
 			console.error('[render-snapshot] snapshot worker onError: ' + detail)
 			workerGeneration += 1
 			worker = null
+			// #ifdef APP-HARMONY
+			snapshotPaths = null
+			// #endif
 			ready = false
 			pending = []
 			const waiting: ((result: UTSJSONObject) => void)[] = []
