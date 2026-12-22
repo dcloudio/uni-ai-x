@@ -3,7 +3,7 @@
 		<view class="user-msg-bubble" :class="expanded ? 'user-msg-bubble-expanded' : ''">
 			<view class="user-msg-body">
 				<text class="user-msg-text" :max-lines="expanded ? -1 : collapsedLines" flatten>{{msg.body}}</text>
-				<text :id="measureId" ref="measureRef" class="user-msg-text user-msg-measure">{{msg.body}}</text>
+				<text v-if="needsMeasure" :id="measureId" ref="measureRef" class="user-msg-text user-msg-measure">{{msg.body}}</text>
 			</view>
 			<view v-if="showToggle" class="user-msg-toggle" @click.stop="expanded = !expanded">
 				<view class="user-msg-toggle-icon"><uni-ai-icon :name="expanded ? 'chevron-up-outline' : 'chevron-down-outline'" size="16" color="var(--text-secondary)" /></view>
@@ -18,6 +18,12 @@
 
 <script lang="uts" setup>
 	import { MsgItem, uiTheme } from '@/uni_modules/uni-ai-x/sdk'
+	// #ifdef APP-HARMONY
+	import { onReuse } from 'vue'
+	import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
+	import { readUserMessageOverflow, cacheUserMessageOverflow } from '@/uni_modules/uni-ai-x/sdk/user-message-layout.uts'
+	// #endif
 	import { DocumentAttachment } from '@/uni_modules/uni-ai-x/types.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 
@@ -28,9 +34,21 @@
 	const collapsedLines = 8
 	const textLineHeight = 26
 	const expanded = ref(false)
+	// #ifdef APP-HARMONY
+	function measureWindowWidth(): number {
+		return mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
+	}
+	const initialOverflow = readUserMessageOverflow(props.msg._id, props.msg.body, measureWindowWidth())
+	const showToggle = ref(initialOverflow ?? false)
+	const needsMeasure = ref(initialOverflow == null)
+	const measureId = computed<string>(() => 'user-msg-measure-' + props.msg._id)
+	// #endif
+	// #ifndef APP-HARMONY
 	const showToggle = ref(false)
-	const measureRef = ref<UniElement | null>(null)
+	const needsMeasure = true
 	const measureId = 'user-msg-measure-' + props.msg._id
+	// #endif
+	const measureRef = ref<UniElement | null>(null)
 	let disposed = false
 	// #ifdef WEB
 	let resizeObserver: ResizeObserver | null = null
@@ -39,22 +57,93 @@
 	let resizeObserver: UniResizeObserver | null = null
 	// #endif
 
+	// #ifndef APP-HARMONY
 	function checkOverflow() {
 		if (disposed) return
 		const measure = getMeasureElement()
 		if (measure == null) return
 		showToggle.value = measure.getBoundingClientRect().height > collapsedLines * textLineHeight + 1
 	}
+	// #endif
 	function getMeasureElement(): UniElement | null {
 		// Native list recycling can leave a non-null ref whose element is detached.
 		// #ifdef WEB
 		return measureRef.value
 		// #endif
-		// #ifndef WEB
+		// #ifdef APP-HARMONY
+		return uni.getElementById(measureId.value)
+		// #endif
+		// #ifndef WEB || APP-HARMONY
 		return uni.getElementById(measureId)
 		// #endif
 	}
 
+	// #ifdef APP-HARMONY
+	let measureVersion = 0
+	let measureTimer = 0
+	let previousId = props.msg._id
+	let previousBody = props.msg.body
+
+	function cancelOverflowMeasure() {
+		measureVersion += 1
+		if (measureTimer != 0) clearTimeout(measureTimer)
+		measureTimer = 0
+		resizeObserver?.disconnect()
+		resizeObserver = null
+	}
+
+	function prepareOverflow() {
+		cancelOverflowMeasure()
+		const version = measureVersion
+		const id = props.msg._id
+		const body = props.msg.body
+		const width = measureWindowWidth()
+		const cached = readUserMessageOverflow(id, body, width)
+		showToggle.value = cached ?? false
+		needsMeasure.value = cached == null
+		if (cached != null) return
+		const current = (): boolean => !disposed && version == measureVersion && props.msg._id == id && props.msg.body == body && measureWindowWidth() == width
+		nextTick(() => {
+			if (!current()) return
+			const measure = getMeasureElement()
+			if (measure == null) return
+			const complete = (measuredWidth: number, height: number) => {
+				if (!current() || measuredWidth <= 0 || height <= 0) return
+				const overflow = height > collapsedLines * textLineHeight + 1
+				cacheUserMessageOverflow(id, body, width, overflow)
+				showToggle.value = overflow
+				needsMeasure.value = false
+				cancelOverflowMeasure()
+			}
+			resizeObserver = new UniResizeObserver((entries: UniResizeObserverEntry[]) => {
+				if (entries.length > 0) complete(entries[0].contentRect.width, entries[0].contentRect.height)
+			})
+			resizeObserver!.observe(measure)
+			// Some native layouts do not report their initial size immediately.
+			if (current()) measureTimer = setTimeout(() => {
+				measureTimer = 0
+				if (!current()) return
+				const rect = measure.getBoundingClientRect()
+				complete(rect.width, rect.height)
+			}, 120)
+		})
+	}
+
+	onMounted(() => { if (needsMeasure.value) prepareOverflow() })
+	onReuse(() => {
+		if (!needsMeasure.value) return
+		nextTick(() => {
+			if (!disposed && needsMeasure.value) prepareOverflow()
+		})
+	})
+	watch(() => [props.msg._id, props.msg.body, mathWindowWidth.value.toString()], () => {
+		if (previousId != props.msg._id || previousBody != props.msg.body) expanded.value = false
+		previousId = props.msg._id
+		previousBody = props.msg.body
+		prepareOverflow()
+	})
+	// #endif
+	// #ifndef APP-HARMONY
 	onMounted(() => {
 		nextTick(() => {
 			if (disposed) return
@@ -70,15 +159,23 @@
 			resizeObserver!.observe(measure)
 		})
 	})
+	// #endif
 	onBeforeUnmount(() => {
 		disposed = true
+		// #ifdef APP-HARMONY
+		cancelOverflowMeasure()
+		// #endif
+		// #ifndef APP-HARMONY
 		resizeObserver?.disconnect()
 		resizeObserver = null
+		// #endif
 	})
+	// #ifndef APP-HARMONY
 	watch(() => props.msg.body, () => {
 		expanded.value = false
 		nextTick(() => { checkOverflow() })
 	})
+	// #endif
 	const documentFiles = computed<DocumentAttachment[]>(() => props.msg.file_list ?? [])
 	function previewImage(index: number) {
 		if (props.msg.img_url_list == null) return

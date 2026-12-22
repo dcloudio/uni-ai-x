@@ -74,6 +74,7 @@
 	import { MessageDisplayState, readMessageDisplay } from '@/uni_modules/uni-ai-x/sdk/message-display.uts'
 	// #ifdef APP-HARMONY
 	import { hasChangedCommittedBlocks } from '@/uni_modules/uni-ai-x/sdk/message-display.uts'
+	import { clearUserMessageLayouts, forgetUserMessageLayout } from '@/uni_modules/uni-ai-x/sdk/user-message-layout.uts'
 	// #endif
 	import { hasMessageRenderTasks } from '@/uni_modules/uni-ai-x/sdk/message-render-tasks.uts'
 	import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
@@ -1308,6 +1309,9 @@
 		markdownBlockCache.clear()
 		messageRowCache.clear()
 		rowCache.clear()
+		// #ifdef APP-HARMONY
+		clearUserMessageLayouts()
+		// #endif
 		currentScrollTop = 0
 		scrollTop.value = 0
 		scrollInBottom.value = true
@@ -1333,6 +1337,9 @@
 			cached.rows.forEach((row: ChatRenderItem) => { rowCache.delete(row.key) })
 			messageRowCache.delete(id)
 			markdownBlockCache.delete(id)
+			// #ifdef APP-HARMONY
+			forgetUserMessageLayout(id)
+			// #endif
 		})
 	})
 	
@@ -1574,6 +1581,7 @@
 		// #endif
 		scrollingT = clearTimer(scrollingT)
 		// #ifdef APP-HARMONY
+		clearUserMessageLayouts()
 		pendingSpinnerMeasureTimer = clearTimer(pendingSpinnerMeasureTimer)
 		resetStreamRowFrames()
 		disconnectFollowViewportObserver()

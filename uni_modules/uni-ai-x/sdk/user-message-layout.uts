@@ -1,0 +1,21 @@
+type UserMessageLayout = { body: string, windowWidth: number, overflow: boolean }
+const layouts = new Map<string, UserMessageLayout>()
+
+export function readUserMessageOverflow(id: string, body: string, windowWidth: number): boolean | null {
+	if (body.length == 0) return false
+	const layout = layouts.get(id)
+	if (layout == null || layout.body != body || layout.windowWidth != windowWidth) return null
+	return layout.overflow
+}
+
+export function cacheUserMessageOverflow(id: string, body: string, windowWidth: number, overflow: boolean) {
+	layouts.set(id, { body: body, windowWidth: windowWidth, overflow: overflow } as UserMessageLayout)
+}
+
+export function forgetUserMessageLayout(id: string) {
+	layouts.delete(id)
+}
+
+export function clearUserMessageLayouts() {
+	layouts.clear()
+}
