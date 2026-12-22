@@ -35,6 +35,7 @@ import { useMessageRenderTask } from '@/uni_modules/uni-ai-x/sdk/message-render-
 const props = withDefaults(defineProps<{
 	codeText?: string
 	identity: string
+	preparedImageStyle?: string
 	messageId?: string
 	src?: string
 	imageWidth?: number
@@ -64,7 +65,7 @@ function onImageFailed() {
 useMessageRenderTask(() => props.messageId ?? '', () => 'mermaid-image:' + props.identity + ':' + props.src,
 	() => false,
 	() => props.src.length > 0 ? uiTheme.value + ':' + props.src : '')
-const imageStyle = computed<string>(() => mermaidPreviewStyle(props.imageWidth ?? 0, props.imageHeight ?? 0,
+const imageStyle = computed<string>(() => props.preparedImageStyle ?? mermaidPreviewStyle(props.imageWidth ?? 0, props.imageHeight ?? 0,
 	mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth))
 
 function previewMermaidImage() {

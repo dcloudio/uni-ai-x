@@ -1,3 +1,4 @@
+import { loadUts } from './uts-loader.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -69,7 +70,9 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   }).join('\n');
   const message = { _id: 'math-message', from_uid: 'uni-ai', body: 'sample', rendered: true };
   let blocks = Array.from({ length: 60 }, (_, i) => ({ kind: 'math', key: 'math-' + i }));
+  const layouts = loadUts('uni_modules/uni-ai-x/sdk/image-layout.uts', ['prepareMathViewLayout', 'prepareImageViewStyle']);
   const context = {
+    ...layouts,
     uniAi: { lastAiMsg: message }, state: { value: 'completed' },
     getMarkdownBlocks: () => blocks, noBlocks: [], uniAiMdStreamIsSettled: () => true,
     hasMessageRenderTasks: () => false, hasChangedCommittedBlocks: () => false,
@@ -83,6 +86,7 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   const first = build(message);
   assert.equal(first.length, 61);
   assert.ok(first.every(row => row.parts.length === 1));
+  assert.ok(first.slice(0, 60).every(row => row.parts[0].mathViewLayout != null));
   assert.equal(new Set(first.map(row => row.key)).size, 61);
   assert.equal(first[0].itemType, 126);
   assert.ok(first.slice(1, 60).every(row => row.itemType === 26));
@@ -97,4 +101,9 @@ test('Harmony virtualizes each prepared display block as a distinct, typed row',
   const mixed = build(message);
   assert.deepEqual(Array.from(mixed.slice(0, -1), row => row.itemType), [134, 11, 13, 20, 26, 35]);
   assert.ok(mixed.every(row => row.parts.length === 1));
+  context.mathWindowWidth.value = 720;
+  const resized = build(message);
+  assert.equal(resized[4].imageLayoutContext, 'light:720');
+  assert.notEqual(resized[4], mixed[4]);
+  assert.ok(resized[0] === mixed[0]);
 });

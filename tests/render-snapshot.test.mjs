@@ -537,3 +537,20 @@ test('synchronous render watchers never see completion with the previous block r
   assert.ok(completedLengths.length > 0);
   assert.ok(completedLengths.every(length => length === 2), 'ready must be published after the new revision');
 });
+
+
+test('prepared image geometry is shared across equivalent display blocks and recomputed for changed context', () => {
+  const { prepareMathViewLayout, prepareImageViewStyle } = loadUts('uni_modules/uni-ai-x/sdk/image-layout.uts', ['prepareMathViewLayout', 'prepareImageViewStyle']);
+  const block = { kind: 'math', text: 'x+y', isComplete: true, svgSource: '/formula.svg', svgWidth: 300.2, svgHeight: 41.5 };
+  const first = prepareMathViewLayout(block, 360, 'light');
+  assert.ok(first.hasPreparedLayout);
+  assert.match(first.imageStyle, /width:301px;height:42px;/);
+  assert.equal(prepareMathViewLayout({ ...block, svgSource: '/another.svg' }, 360, 'light'), first);
+  const dark = prepareMathViewLayout(block, 360, 'dark');
+  assert.notEqual(dark, first);
+  assert.match(dark.rootStyle, /#25282c/);
+  const pending = { ...block, isComplete: false, svgSource: '', svgWidth: 0, svgHeight: 0 };
+  assert.notEqual(prepareMathViewLayout(pending, 360, 'light'), prepareMathViewLayout(pending, 720, 'light'));
+  assert.equal(prepareImageViewStyle('mermaid', 1000, 200, 422), 'width:100%;height:70px;');
+  assert.equal(prepareImageViewStyle('image', 640, 320, 390), 'width:100%;height:150px;');
+});

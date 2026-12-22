@@ -40,19 +40,19 @@
 		<template v-else-if="part.block != null && part.block.kind == 'mermaid'">
 		<!-- #ifndef MP -->
 		<uni-ai-msg-mermaid
-			:message-id="msg._id" :src="part.block.mermaidImageSource" :identity="msg._id + ':' + part.key" :code-text="part.block.text" :image-width="part.block.svgWidth" :image-height="part.block.svgHeight" :render-failed="part.block.mermaidRenderFailed" />
+			:prepared-image-style="part.imageViewStyle" :message-id="msg._id" :src="part.block.mermaidImageSource" :identity="msg._id + ':' + part.key" :code-text="part.block.text" :image-width="part.block.svgWidth" :image-height="part.block.svgHeight" :render-failed="part.block.mermaidRenderFailed" />
 		<!-- #endif -->
 		</template>
 		<template v-else-if="part.block != null && part.block.kind == 'math'">
 		<!-- #ifndef MP -->
 		<uni-ai-msg-math
-			:message-id="msg._id" :render-key="part.key" :reuse-identity="horizontalScrollIdentity(part)"
+			:prepared-layout="part.mathViewLayout" :message-id="msg._id" :render-key="part.key" :reuse-identity="horizontalScrollIdentity(part)"
 			:text="part.block.text" :is-close="part.block.isComplete ? 1 : 0"
 			:href="part.block.math?.src ?? ''" :width="part.block.math?.width ?? 0" :height="part.block.math?.height ?? 0" :render-theme="uiTheme"
 			:svg-source="part.block.svgSource" :svg-width="part.block.svgWidth" :svg-height="part.block.svgHeight" />
 		<!-- #endif -->
 		</template>
-		<image v-else-if="part.block != null && part.block.kind == 'image'" :src="part.block.svgSource" mode="aspectFit" :style="blockImageStyle(part.block)" />
+		<image v-else-if="part.block != null && part.block.kind == 'image'" :src="part.block.svgSource" mode="aspectFit" :style="part.imageViewStyle ?? blockImageStyle(part.block)" />
 		<text v-else-if="part.kind == 'render-error'" class="msg-root-plain-text">{{tr('内容渲染失败', 'Unable to display this reply')}}</text>
 		<uni-ai-md-html v-else-if="part.block != null && part.block.kind == 'html'" :key="htmlThemeKey(part.block.html)"
 			:html="part.block.html" :is-complete="part.block.isComplete" @citation="openSource" @footnote="openFootnote" />
@@ -93,7 +93,7 @@
 	import type { MessageSearch } from '@/uni_modules/uni-ai-x/types.uts'
 	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
 	import { MarkdownTextRenderBlock } from '@/uni_modules/uni-ai-x/sdk/markdown-text.uts'
-	import { messageImageStyle } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
+	import { MathViewLayout, messageImageStyle } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
 	import { hasMessageRenderTasks, messageRenderTaskRevision } from '@/uni_modules/uni-ai-x/sdk/message-render-tasks.uts'
 	import { readMessagePresentationRevision } from '@/uni_modules/uni-ai-x/sdk/message-presentation.uts'
 	import { uniAiMdStreamGetRevision, uniAiMdStreamIsSettled } from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
@@ -135,6 +135,8 @@
 		key: string
 		kind: string
 		block?: MarkdownTextRenderBlock
+		mathViewLayout?: MathViewLayout
+		imageViewStyle?: string
 		text?: string
 		search?: MessageSearch | null
 		ready?: boolean

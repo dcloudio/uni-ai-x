@@ -1,3 +1,5 @@
+import type { MarkdownTextRenderBlock } from './markdown-text.uts'
+
 // Message rows have 45px padding on each side; chart borders consume another 2px.
 export function messageImageStyle(sourceWidth: number, sourceHeight: number, windowWidth: number, inset: number = 0): string {
 	const width = Math.max(1, Math.min(windowWidth > 0 ? windowWidth : 360, 800) - 90 - inset)
@@ -12,4 +14,54 @@ export function mermaidPreviewStyle(sourceWidth: number, sourceHeight: number, w
 	const height = sourceWidth > 0 && sourceHeight > 0
 		? Math.min(360, sourceHeight, width * sourceHeight / sourceWidth) : 120
 	return 'width:100%;height:' + height.toString() + 'px;'
+}
+
+export type MathViewLayout = {
+	hasPreparedLayout: boolean
+	rootStyle: string
+	contentStyle: string
+	imageStyle: string
+}
+
+// Presentation rows hold these immutable results. The bounded shared cache also
+// avoids rebuilding identical geometry when a stream republishes a block.
+const mathViewLayouts = new Map<string, MathViewLayout>()
+const imageViewStyles = new Map<string, string>()
+const imageLayoutCacheLimit = 256
+
+export function prepareImageViewStyle(kind: string, sourceWidth: number, sourceHeight: number, windowWidth: number): string {
+	const key = kind + ':' + sourceWidth.toString() + ':' + sourceHeight.toString() + ':' + windowWidth.toString()
+	const cached = imageViewStyles.get(key)
+	if (cached != null) return cached
+	const style = kind == 'mermaid' ? mermaidPreviewStyle(sourceWidth, sourceHeight, windowWidth) : messageImageStyle(sourceWidth, sourceHeight, windowWidth)
+	if (imageViewStyles.size >= imageLayoutCacheLimit) imageViewStyles.clear()
+	imageViewStyles.set(key, style)
+	return style
+}
+
+export function prepareMathViewLayout(block: MarkdownTextRenderBlock, windowWidth: number, theme: string): MathViewLayout {
+	const svgWidth = block.svgWidth ?? 0
+	const svgHeight = block.svgHeight ?? 0
+	const hrefWidth = block.math?.width ?? 0
+	const hrefHeight = block.math?.height ?? 0
+	const prepared = block.isComplete == true && (((block.svgSource ?? '').length > 0 && svgWidth > 0 && svgHeight > 0) ||
+		((block.math?.src ?? '').length > 0 && hrefWidth > 0 && hrefHeight > 0))
+	const width = Math.max(1, Math.ceil(svgWidth > 0 ? svgWidth : hrefWidth > 0 ? hrefWidth : Math.max(160, Math.min(windowWidth, 800) - 90)))
+	const height = Math.max(1, Math.ceil(svgHeight > 0 ? svgHeight : hrefHeight > 0 ? hrefHeight : Math.max(44, (block.text ?? '').split('\n').length * 22)))
+	const key = theme + ':' + prepared.toString() + ':' + width.toString() + ':' + height.toString()
+	const cached = mathViewLayouts.get(key)
+	if (cached != null) return cached
+	const bg = theme == 'dark' ? '#25282c' : '#ffffff'
+	const padding = prepared ? 'padding-top:10px;padding-bottom:10px;padding-left:12px;padding-right:12px;' : ''
+	const contentWidth = prepared ? Math.max(160, width).toString() + 'px' : '100%'
+	const contentHeight = prepared ? Math.max(32, height).toString() + 'px' : '32px'
+	const result: MathViewLayout = {
+		hasPreparedLayout: prepared,
+		rootStyle: 'width:100%;min-height:32px;margin-top:6px;margin-bottom:6px;border-radius:6px;overflow:hidden;background-color:' + bg + ';' + padding,
+		contentStyle: 'position:relative;align-self:flex-start;flex-shrink:0;width:' + contentWidth + ';height:' + contentHeight + ';background-color:' + bg + ';',
+		imageStyle: 'position:absolute;left:0;top:0;align-self:flex-start;flex-shrink:0;width:' + width.toString() + 'px;height:' + height.toString() + 'px;background-color:' + bg + ';'
+	}
+	if (mathViewLayouts.size >= imageLayoutCacheLimit) mathViewLayouts.clear()
+	mathViewLayouts.set(key, result)
+	return result
 }

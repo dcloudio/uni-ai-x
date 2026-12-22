@@ -75,8 +75,11 @@
 	// #ifdef APP-HARMONY
 	import { hasChangedCommittedBlocks } from '@/uni_modules/uni-ai-x/sdk/message-display.uts'
 	import { clearUserMessageLayouts, forgetUserMessageLayout } from '@/uni_modules/uni-ai-x/sdk/user-message-layout.uts'
+	import { prepareMathViewLayout, prepareImageViewStyle } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	// #endif
 	import { hasMessageRenderTasks } from '@/uni_modules/uni-ai-x/sdk/message-render-tasks.uts'
+	import type { MathViewLayout } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
 	import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
 	import type { MessageSearch } from '@/uni_modules/uni-ai-x/types.uts'
 	import { MarkdownTextRenderBlock } from '@/uni_modules/uni-ai-x/sdk/markdown-text.uts'
@@ -253,12 +256,15 @@
 		toolbar?: boolean
 		isAi: boolean
 		isFirst: boolean
+		imageLayoutContext?: string
 	}
 
 	type AiMsgRenderPart = {
 		key: string
 		kind: string
 		block?: MarkdownTextRenderBlock
+		mathViewLayout?: MathViewLayout
+		imageViewStyle?: string
 		text?: string
 		search?: MessageSearch | null
 		ready?: boolean
@@ -359,8 +365,19 @@
 		isFirst: boolean, suffix: string, parts: AiMsgRenderPart[]) {
 		const key = msg._id + '-' + (msg.answerAttempt ?? 0).toString() + '-' + suffix
 		const type = itemType + (isFirst ? RENDER_ITEM_FIRST_OFFSET : 0)
+		let imageLayoutContext = ''
+		// #ifdef APP-HARMONY
+		const block = parts.length == 1 ? parts[0].block : null
+		let layoutWidth = 0
+		let layoutTheme = ''
+		if (block != null && (block.kind == 'math' || block.kind == 'mermaid' || block.kind == 'image')) {
+			layoutWidth = mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
+			layoutTheme = uiTheme.value
+			imageLayoutContext = layoutTheme + ':' + layoutWidth.toString()
+		}
+		// #endif
 		const cached = rowCache.get(key)
-		if (cached != null && cached.msg == msg && cached.itemType == type && cached.parts.length == parts.length) {
+		if (cached != null && cached.msg == msg && cached.itemType == type && cached.parts.length == parts.length && (cached.imageLayoutContext ?? '') == imageLayoutContext) {
 			let unchanged = true
 			for (let i = 0; i < parts.length; i++) {
 				const previous = cached.parts[i]
@@ -372,6 +389,12 @@
 			}
 			if (unchanged) { items.push(cached); return }
 		}
+		// #ifdef APP-HARMONY
+		if (block != null && imageLayoutContext.length > 0) {
+			if (block.kind == 'math') parts[0].mathViewLayout = prepareMathViewLayout(block, layoutWidth, layoutTheme)
+			else parts[0].imageViewStyle = prepareImageViewStyle(block.kind, block.svgWidth ?? 0, block.svgHeight ?? 0, layoutWidth)
+		}
+		// #endif
 		const item: ChatRenderItem = {
 			key: key,
 			id: 'msg-item-' + msg._id + '-' + suffix,
@@ -379,7 +402,8 @@
 			msg: msg,
 			parts: parts,
 			isAi: true,
-			isFirst: isFirst
+			isFirst: isFirst,
+			imageLayoutContext: imageLayoutContext
 		} as ChatRenderItem
 		rowCache.set(key, item)
 		items.push(item)
@@ -463,6 +487,9 @@
 				+ ':' + (msg.search?.status ?? '') + ':' + (msg.search?.sources.length ?? 0).toString() + ':' + msg.rendered.toString()
 				+ ':' + emptyState + ':' + display.complete.toString()
 				+ ':' + (display.search?.status ?? '') + ':' + (display.lateSearch?.status ?? '')
+				// #ifdef APP-HARMONY
+				+ ':' + uiTheme.value + ':' + mathWindowWidth.value.toString()
+				// #endif
 			const cached = messageRowCache.get(msg._id)
 			if (cached != null && cached.msg == msg && cached.blocks == blocks && cached.structure == structure && cached.search == display.search && cached.lateSearch == display.lateSearch) {
 				return cached.rows

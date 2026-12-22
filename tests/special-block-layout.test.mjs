@@ -14,7 +14,7 @@ function component(path, props, exports) {
     ref: value => ({ value }), computed: getter => ({ get value() { return getter(); } }),
     watch() {}, onUnmounted() {}, onRecycle() {}, onReuse() {}, nextTick: callback => callback(), setTimeout: () => 1, clearTimeout() {},
     uiTheme: { value: 'light' }, mathWindowWidth: { value: 390 }, scrollDiagnostic() {},
-    useMessageRenderTask() {}, tr: text => text,
+    useMessageRenderTask() {}, useHorizontalScrollReuse: () => () => {}, tr: text => text,
     uni: { getWindowInfo: () => ({ windowWidth: 390 }) },
     ...loadUts('uni_modules/uni-ai-x/sdk/image-layout.uts', ['mermaidPreviewStyle']),
   });
@@ -69,4 +69,15 @@ test('prepared diagram reserves preview geometry before image load and on remoun
   assert.equal(recycled.imageReady.value, false);
   recycled.onImageSettled();
   assert.equal(recycled.imageReady.value, true);
+});
+
+test('prepared formula layout matches the component fallback in the same window and theme', () => {
+  const props = { messageId: 'm', renderKey: 'f', isClose: 1, svgSource: '/formula.svg', svgWidth: 180.2, svgHeight: 84.2, text: 'source' };
+  const fallback = math(props);
+  const { prepareMathViewLayout } = loadUts('uni_modules/uni-ai-x/sdk/image-layout.uts', ['prepareMathViewLayout']);
+  const prepared = prepareMathViewLayout({ ...props, kind: 'math', isComplete: true }, 390, 'light');
+  const cached = math({ ...props, preparedLayout: prepared });
+  assert.equal(cached.mathRootStyle.value, fallback.mathRootStyle.value);
+  assert.equal(cached.mathContentStyle.value, fallback.mathContentStyle.value);
+  assert.equal(cached.showMathPlaceholder.value, false);
 });
