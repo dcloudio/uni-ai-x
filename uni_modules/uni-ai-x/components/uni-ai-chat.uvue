@@ -292,6 +292,11 @@
 	const RENDER_ITEM_TYPE_AI_TOOLBAR = 31
 	const RENDER_ITEM_TYPE_AI_SEARCH = 32
 	const RENDER_ITEM_TYPE_AI_SOURCES = 33
+	// #ifdef APP-HARMONY
+	const RENDER_ITEM_TYPE_AI_HTML = 34
+	const RENDER_ITEM_TYPE_AI_IMAGE = 35
+	const RENDER_ITEM_TYPE_AI_GENERATION_STATUS = 36
+	// #endif
 	const RENDER_ITEM_FIRST_OFFSET = 100
 
 	function getMarkdownBlocks(msg: MsgItem): MarkdownTextRenderBlock[] {
@@ -335,7 +340,18 @@
 		// 避免每个流式代码块完成时触发原生 list-item 重建。
 		if (block.kind == 'mermaid') return RENDER_ITEM_TYPE_AI_MERMAID
 		if (block.kind == 'code') return RENDER_ITEM_TYPE_AI_CODE
+		// #ifdef APP-HARMONY
+		if (block.kind == 'html') return RENDER_ITEM_TYPE_AI_HTML
+		if (block.kind == 'image') return RENDER_ITEM_TYPE_AI_IMAGE
+		if (block.kind == 'math') return RENDER_ITEM_TYPE_AI_MATH
+		if (block.kind == 'hr') return RENDER_ITEM_TYPE_AI_RULE
+		if (block.kind == 'math-fallback' || block.kind == 'mermaid-fallback') return RENDER_ITEM_TYPE_AI_GENERATION_STATUS
+		if (block.kind == 'render-error') return RENDER_ITEM_TYPE_AI_ERROR
+		return RENDER_ITEM_TYPE_AI_TEXT
+		// #endif
+		// #ifndef APP-HARMONY
 		return RENDER_ITEM_TYPE_AI_NORMAL
+		// #endif
 	}
 
 	function appendAiRenderItem(items: ChatRenderItem[], msg: MsgItem, itemType: number,
@@ -376,10 +392,16 @@
 		} as AiMsgRenderPart
 	}
 
-	function isRichTextListBlock(block: MarkdownTextRenderBlock): boolean {
-		// Only table and code components own native rich-text nodes.
+	function isSeparateListBlock(block: MarkdownTextRenderBlock): boolean {
+		// #ifdef APP-HARMONY
+		// Keep every prepared display block independently virtualized, including
+		// consecutive formulae, which otherwise create an unbounded native row.
+		return true
+		// #endif
+		// #ifndef APP-HARMONY
 		return block.kind == 'table' || block.kind == 'code' || block.kind == 'mermaid' ||
 			block.kind == 'html' || block.kind == 'image'
+		// #endif
 	}
 
 	function normalPartsItemType(parts: AiMsgRenderPart[]): number {
@@ -464,7 +486,14 @@
 			let mermaidBlockIndex = 0
 			const normalParts = [] as AiMsgRenderPart[]
 			const appendNormalPart = (part: AiMsgRenderPart) => {
+				// #ifdef APP-HARMONY
+				const parts = [part] as AiMsgRenderPart[]
+				appendAiRenderItem(items, msg, normalPartsItemType(parts), !hasAiSegment, 'normal-' + part.key, parts)
+				hasAiSegment = true
+				// #endif
+				// #ifndef APP-HARMONY
 				normalParts.push(part)
+				// #endif
 			}
 			const flushNormalParts = () => {
 				if (normalParts.length == 0) return
@@ -474,7 +503,7 @@
 				normalSegmentIndex += 1
 				hasAiSegment = true
 			}
-			const appendRichTextBlock = (block: MarkdownTextRenderBlock) => {
+			const appendSeparateBlock = (block: MarkdownTextRenderBlock) => {
 				flushNormalParts()
 				let blockKey = block.key
 				// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
@@ -510,8 +539,8 @@
 			if (blocks.length > 0) {
 				for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
 					const block = blocks[blockIndex]
-					if (isRichTextListBlock(block)) {
-						appendRichTextBlock(block)
+					if (isSeparateListBlock(block)) {
+						appendSeparateBlock(block)
 					} else {
 						appendNormalPart(aiRenderPart(block.kind, block.key, block))
 					}

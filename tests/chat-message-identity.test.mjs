@@ -53,3 +53,48 @@ test('append and replacement keep distinct keys and correct bodies across repeat
   h.rows();
   assert.equal(h.invalidate()[1].body, 'restored-answer-1');
 });
+
+test('Harmony virtualizes each prepared display block as a distinct, typed row', () => {
+  const full = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-chat.uvue', import.meta.url), 'utf8');
+  const source = full.slice(full.indexOf('\tconst RENDER_ITEM_TYPE_USER'), full.indexOf('\n\tfunction getMarkdownBlocks')) +
+    full.slice(full.indexOf('\tfunction markdownBlockItemType'), full.indexOf('\n\tconst messageComputations'));
+  const enabled = [true];
+  const harmony = source.split('\n').filter(line => {
+    const directive = /^\s*\/\/\s*#(ifdef|ifndef|endif)\b\s*(.*)/.exec(line);
+    if (!directive) return enabled.at(-1);
+    if (directive[1] === 'endif') { enabled.pop(); return false; }
+    const matches = directive[2].split('||').some(flag => ['APP', 'APP-HARMONY'].includes(flag.trim()));
+    enabled.push(enabled.at(-1) && (directive[1] === 'ifdef' ? matches : !matches));
+    return false;
+  }).join('\n');
+  const message = { _id: 'math-message', from_uid: 'uni-ai', body: 'sample', rendered: true };
+  let blocks = Array.from({ length: 60 }, (_, i) => ({ kind: 'math', key: 'math-' + i }));
+  const context = {
+    uniAi: { lastAiMsg: message }, state: { value: 'completed' },
+    getMarkdownBlocks: () => blocks, noBlocks: [], uniAiMdStreamIsSettled: () => true,
+    hasMessageRenderTasks: () => false, hasChangedCommittedBlocks: () => false,
+    MessageDisplayState: class {}, displayStates: new Map(), messageRowCache: new Map(), rowCache: new Map(),
+    uiTheme: { value: 'light' }, mathWindowWidth: { value: 360 },
+    readMessageDisplay: (_state, msg, prepared) => ({
+      blocks: prepared, think: '', search: null, toolStatus: '', lateSearch: null, complete: true, tailMessage: msg,
+    }),
+  };
+  const build = vm.runInNewContext(`(() => { ${stripTypeScriptTypes(harmony)}; return buildMessageRows })()`, context);
+  const first = build(message);
+  assert.equal(first.length, 61);
+  assert.ok(first.every(row => row.parts.length === 1));
+  assert.equal(new Set(first.map(row => row.key)).size, 61);
+  assert.equal(first[0].itemType, 126);
+  assert.ok(first.slice(1, 60).every(row => row.itemType === 26));
+  assert.equal(first.at(-1).itemType, 31);
+
+  blocks = [...blocks, { kind: 'html', key: 'html-last' }];
+  const appended = build(message);
+  assert.equal(appended.length, 62);
+  assert.equal(appended[60].itemType, 34);
+  assert.ok(first.slice(0, 60).every((row, index) => row === appended[index]));
+  blocks = ['html', 'table', 'code', 'mermaid', 'math', 'image'].map((kind, i) => ({ kind, key: 'mixed-' + i }));
+  const mixed = build(message);
+  assert.deepEqual(Array.from(mixed.slice(0, -1), row => row.itemType), [134, 11, 13, 20, 26, 35]);
+  assert.ok(mixed.every(row => row.parts.length === 1));
+});
