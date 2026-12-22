@@ -34,5 +34,8 @@ selfIdentity.plist
 # Local performance captures: screenshots, frame statistics and experiment snapshots.
 /tests/performance/
 
+# 本地独立缺陷复现工程及其诊断数据。
+/bug-project/
+
 # Keep local benchmark pages, scripts, reports and raw data together under
 # tests/performance/<date>-<topic>/ instead of adding them to production folders.
