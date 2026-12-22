@@ -1,6 +1,6 @@
 <template>
 	<view class="uni-ai-msg-html-table uni-theme-root" :style="props.presentation.containerStyle">
-		<scroll-view class="uni-ai-msg-html-table-scroll"
+		<scroll-view class="uni-ai-msg-html-table-scroll" ref="horizontalScroll" @scroll="onHorizontalScroll"
 			direction="horizontal" :show-scrollbar="true" :style="props.presentation.scrollStyle"
 			>
 			<rich-text :disable-split-screen-render="true" class="uni-ai-msg-html-table-content" :user-select="true" :style="richTextStyle"
@@ -10,6 +10,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { useHorizontalScrollReuse } from '@/uni_modules/uni-ai-x/sdk/horizontal-scroll-reuse.uts'
 	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import { TablePresentation } from '@/uni_modules/uni-ai-x/sdk/table-presentation.uts'
 	import { openWebLink } from '@/uni_modules/uni-ai-x/sdk/open-web-link.uts'
@@ -18,9 +19,12 @@
 
 	type UniAiMsgHtmlTableProps = {
 		presentation: TablePresentation
+		reuseIdentity?: string
 	}
 
 	const props = defineProps<UniAiMsgHtmlTableProps>()
+	const horizontalScroll = ref<UniElement | null>(null)
+	const onHorizontalScroll = useHorizontalScrollReuse(horizontalScroll, () => props.reuseIdentity ?? '')
 
 	// iOS 原生 rich-text 的 Metal 纹理宽 = 逻辑宽 × pixelRatio，超过 8192 像素会 abort；
 	// 给超宽表格加 max-width 上限，避免绘制脚本把纹理顶爆而闪退。

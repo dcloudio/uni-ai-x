@@ -34,9 +34,9 @@
 		<!-- #endif -->
 		</template>
 		<uni-ai-msg-html-table v-else-if="part.block != null && part.block.kind == 'table'"
-			:presentation="part.block.table ?? emptyTablePresentation" @citation="openSource" @footnote="openFootnote" />
+			:presentation="part.block.table ?? emptyTablePresentation" :reuse-identity="horizontalScrollIdentity(part)" @citation="openSource" @footnote="openFootnote" />
 		<uni-ai-msg-code v-else-if="part.block != null && part.block.kind == 'code'"
-			:code-text="part.block.text" :prepared-html="part.block.codeHtml ?? ''" :prepared-content-height="part.block.codeContentHeight ?? '22px'" :prepared-height="part.block.codeHeight ?? '38px'" :language="part.block.language" />
+			:reuse-identity="horizontalScrollIdentity(part)" :code-text="part.block.text" :prepared-html="part.block.codeHtml ?? ''" :prepared-content-height="part.block.codeContentHeight ?? '22px'" :prepared-height="part.block.codeHeight ?? '38px'" :language="part.block.language" />
 		<template v-else-if="part.block != null && part.block.kind == 'mermaid'">
 		<!-- #ifndef MP -->
 		<uni-ai-msg-mermaid
@@ -46,7 +46,7 @@
 		<template v-else-if="part.block != null && part.block.kind == 'math'">
 		<!-- #ifndef MP -->
 		<uni-ai-msg-math
-			:message-id="msg._id" :render-key="part.key"
+			:message-id="msg._id" :render-key="part.key" :reuse-identity="horizontalScrollIdentity(part)"
 			:text="part.block.text" :is-close="part.block.isComplete ? 1 : 0"
 			:href="part.block.math?.src ?? ''" :width="part.block.math?.width ?? 0" :height="part.block.math?.height ?? 0" :render-theme="uiTheme"
 			:svg-source="part.block.svgSource" :svg-width="part.block.svgWidth" :svg-height="part.block.svgHeight" />
@@ -161,10 +161,18 @@
 		return 'slot:' + index.toString()
 		// #endif
 		// #ifdef APP-HARMONY
-		if (parts.value.length == 1 && part.block != null && part.block.kind == 'mermaid') return 'display:mermaid'
+		if (parts.value.length == 1 && part.block != null && (part.block.kind == 'mermaid' || part.block.kind == 'table' || part.block.kind == 'code' || part.block.kind == 'math')) return 'display:' + part.block.kind
 		// #endif
 		// #ifndef APP-ANDROID
 		return parts.value.length == 1 && part.block != null && (part.block.kind == 'rich' || part.block.kind == 'html' || (part.block.kind == 'mermaid' && !isUniAiMdPlatform)) ? 'display:' + part.block.kind : part.key
+		// #endif
+	}
+	function horizontalScrollIdentity(part: AiMsgRenderPart): string {
+		// #ifdef APP-HARMONY
+		return msg.value._id + ':' + (msg.value.answerAttempt ?? 0).toString() + ':' + part.key
+		// #endif
+		// #ifndef APP-HARMONY
+		return ''
 		// #endif
 	}
 	const isFirst = computed<boolean>(() => props.isFirst)

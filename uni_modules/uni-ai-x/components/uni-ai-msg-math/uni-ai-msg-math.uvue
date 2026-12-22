@@ -1,5 +1,5 @@
 <template>
-    <scroll-view class="math-el uni-theme-root" :class="showMathPlaceholder ? 'math-el-source-pending' : 'math-el-image-ready math-el-scroll-image-ready'"
+    <scroll-view class="math-el uni-theme-root" ref="horizontalScroll" @scroll="onHorizontalScroll" :class="showMathPlaceholder ? 'math-el-source-pending' : 'math-el-image-ready math-el-scroll-image-ready'"
         :style="mathRootStyle"
         direction="horizontal" :show-scrollbar="false">
         <view class="math-el-content" :style="mathContentStyle" flatten>
@@ -12,6 +12,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { useHorizontalScrollReuse } from '@/uni_modules/uni-ai-x/sdk/horizontal-scroll-reuse.uts'
 	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
     import { MarkdownToken } from '@/uni_modules/uni-cmark/utssdk/interface.uts'
     import { uiTheme } from '@/uni_modules/uni-ai-x/sdk'
@@ -22,6 +23,7 @@
     import { useMessageRenderTask } from '@/uni_modules/uni-ai-x/sdk/message-render-tasks.uts'
     const props = defineProps<{
         messageId?: string
+        reuseIdentity?: string
         renderKey?: string
         href?: string
 	        width?: number
@@ -34,6 +36,9 @@
 	        renderTheme?: string
 	        isClose?: number
     }>()
+
+    const horizontalScroll = ref<UniElement | null>(null)
+    const onHorizontalScroll = useHorizontalScrollReuse(horizontalScroll, () => props.reuseIdentity ?? '')
 
     const imageSource = computed<string>(() => (props.svgSource ?? '').length > 0 ? props.svgSource! : (props.href ?? ''))
     const imageIdentity = computed<string>(() => (props.messageId ?? '') + ':' + (props.renderKey ?? '') + ':' + imageSource.value)

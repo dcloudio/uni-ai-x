@@ -7,7 +7,7 @@
 				<text class="uni-code-msg-copy-text" flatten>{{tr('复制代码', 'Copy code')}}</text>
 			</view>
 		</view>
-		<scroll-view class="uni-code-msg-code-scroll-view" direction="horizontal" :show-scrollbar="false" :style="'height:' + preparedHeight + ';background-color:#111827;'">
+		<scroll-view class="uni-code-msg-code-scroll-view" ref="horizontalScroll" @scroll="onHorizontalScroll" direction="horizontal" :show-scrollbar="false" :style="'height:' + preparedHeight + ';background-color:#111827;'">
 			<view class="uni-code-msg-lines" :style="contentWidthStyle">
 				<rich-text :disable-split-screen-render="true" class="uni-code-msg-rich-text" :user-select="true"
 					:style="'height:' + preparedContentHeight + ';' + contentWidthStyle"
@@ -19,6 +19,7 @@
 </template>
 
 <script lang="uts" setup>
+	import { useHorizontalScrollReuse } from '@/uni_modules/uni-ai-x/sdk/horizontal-scroll-reuse.uts'
 	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
 import utils from '@/uni_modules/uni-ai-x/sdk/utils.uts'
@@ -26,6 +27,7 @@ import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
 
 const props = withDefaults(defineProps<{
 	codeText?: string
+	reuseIdentity?: string
 	language?: string
 	preparedHtml?: string
 	preparedContentHeight?: string
@@ -37,6 +39,9 @@ const props = withDefaults(defineProps<{
 	preparedContentHeight: '22px',
 	preparedHeight: '38px'
 })
+
+const horizontalScroll = ref<UniElement | null>(null)
+const onHorizontalScroll = useHorizontalScrollReuse(horizontalScroll, () => props.reuseIdentity ?? '')
 
 const contentWidthStyle = computed((): string => {
 	// #ifdef APP-IOS
