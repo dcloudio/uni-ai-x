@@ -7,10 +7,19 @@ import vm from 'node:vm';
 function mountMessage(attached = true) {
   const hooks = {}, ticks = [];
   let observed = 0, measured = 0, disconnected = 0, callback;
+  const enabled = [true];
+  const flags = ['APP', 'APP-ANDROID'];
   const source = readFileSync(new URL('../uni_modules/uni-ai-x/components/uni-ai-user-msg.uvue', import.meta.url), 'utf8')
     .split('<script lang="uts" setup>')[1].split('</script>')[0]
-    .replace(/^\s*import .*$/gm, '')
-    .replace(/\/\/ #ifdef WEB[\s\S]*?\/\/ #endif/g, '');
+    .split('\n').filter(line => {
+      const directive = /^\s*\/\/\s*#(ifdef|ifndef|endif)\b\s*(.*)/.exec(line);
+      if (!directive) return enabled.at(-1);
+      if (directive[1] === 'endif') { enabled.pop(); return false; }
+      const matches = directive[2].split('||').some(flag => flags.includes(flag.trim()));
+      enabled.push(enabled.at(-1) && (directive[1] === 'ifdef' ? matches : !matches));
+      return false;
+    }).join('\n')
+    .replace(/^\s*import .*$/gm, '');
   vm.runInNewContext(stripTypeScriptTypes(source), {
     defineProps: () => ({ msg: { body: 'weather', file_list: [] } }),
     ref: value => ({ value: value === null ? { getBoundingClientRect() { measured++; return { height: 300 }; } } : value }), computed: fn => ({ value: fn() }), watch() {},
