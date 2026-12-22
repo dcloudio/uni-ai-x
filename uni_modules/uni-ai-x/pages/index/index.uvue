@@ -3,7 +3,7 @@
 		<view class="uni-ai-page uni-theme-root" ref="uni-ai-page"
 			:class="showMenu ? 'uni-ai-page-showMenu' : ''"
 			>
-			<uni-ai-menu @close-menu="closeMenu" @open-setting="openSetting"></uni-ai-menu>
+			<uni-ai-menu :show-menu="showMenu" @close-menu="closeMenu" @open-setting="openSetting"></uni-ai-menu>
 			<uni-ai-chat :show-menu="showMenu" @change-menu="changeMenu" @close-menu="closeMenu" @source="openSource"></uni-ai-chat>
 			<view v-if="showMenu" class="uni-ai-menu-mask uni-ai-menu-mask-show" @click="closeMenu"></view>
 			<!-- <fps v-if="showFps" /> -->

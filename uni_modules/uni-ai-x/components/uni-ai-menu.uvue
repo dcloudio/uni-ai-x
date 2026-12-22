@@ -4,7 +4,7 @@
 		<addChatBtn @click="closeMenu()" />
 		<text class="menu-box-nav">{{tr('历史对话', 'Chat history')}}</text>
 		<list-view direction="vertical" class="menu-box-chat-list" :lower-threshold="120" @scrolltolower="loadMoreChats">
-			<list-item v-for="chat in visibleChatDatas" :key="chat.id" @click="setActiveChat(chat)" class="menu-box-chat-item" :class="chat.id == activeChatId ? 'menu-box-chat-item-active' : ''"
+			<list-item v-for="chat in visibleChatDatas" :key="chat.id" @click="setActiveChat(chat)" class="menu-box-chat-item" :class="chat.id == pressedChatId ? 'menu-box-chat-item-pressed' : (chat.id == activeChatId ? 'menu-box-chat-item-active' : '')"
 				@longpress="longpress(chat)"
 			>
 				<text class="menu-box-chat-item-title" :max-lines="1" :class="chat.id == activeChatId ? 'menu-box-chat-item-title-active' : ''">{{chat.title == '新对话' ? tr('新对话', 'New chat') : chat.title}}</text>
@@ -33,6 +33,7 @@
 	import {userCenterPage} from '@/uni_modules/uni-ai-x/config.uts'
 	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
 	
+	const props = defineProps<{ showMenu: boolean }>()
 	const emit = defineEmits<{
 		'close-menu': []
 		'open-setting': []
@@ -44,6 +45,11 @@
 	
 	const activeChatId = computed<string>(() => {
 		return uniAi.chat.activeId
+	})
+	const pressedChatId = ref<string>('')
+	let deleteDialogOpen = false
+	watch(() => props.showMenu, (show) => {
+		if (!show) pressedChatId.value = ''
 	})
 	const CHAT_PAGE_SIZE = 50
 	const visibleChatCount = ref<number>(CHAT_PAGE_SIZE)
@@ -73,10 +79,12 @@
 	}
 	
 	const closeMenu = () => {
+		pressedChatId.value = ''
 		emit('close-menu')
 	}
 	
 	const setActiveChat = (chat: ChatItem) => {
+		if (deleteDialogOpen) return
 		uniAi.selectChat(chat.id)
 		closeMenu()
 	}
@@ -87,14 +95,29 @@
 	}
 	
 	const longpress = (chat: ChatItem) => {
-		uni.showModal({
-			title: tr('删除对话', 'Delete chat'),
-			content: tr('是否删除该对话？', 'Delete this chat?'),
-			success: (res) => {
-				if (res.confirm) {
-					uniAi.deleteChat(chat.id)
-				}
+		if (deleteDialogOpen) return
+		const chatId = chat.id
+		deleteDialogOpen = true
+		pressedChatId.value = chatId
+		// 先更新列表项高亮，再打开确认弹窗。
+		nextTick(() => {
+			if (pressedChatId.value != chatId) {
+				deleteDialogOpen = false
+				return
 			}
+			uni.showModal({
+				title: tr('删除对话', 'Delete chat'),
+				content: tr('是否删除该对话？', 'Delete this chat?'),
+				success: (res) => {
+					if (res.confirm && uniAi.chat.datas.some((item) => item.id == chatId)) {
+						uniAi.deleteChat(chatId)
+					}
+				},
+				complete: () => {
+					pressedChatId.value = ''
+					deleteDialogOpen = false
+				}
+			})
 		})
 	}
 	
@@ -165,6 +188,10 @@
 
 .menu-box-chat-item-active {
 	background-color: var(--menu-active-bg);
+}
+
+.menu-box-chat-item-pressed {
+	background-color: var(--menu-pressed-bg);
 }
 
 .menu-box-chat-item-title-active {
