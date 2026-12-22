@@ -69,9 +69,11 @@ function setup(timers = { clearTimeout, setTimeout }) {
 test('Harmony Worker reuses completed HTML when the final parser output changes only boundary newlines', () => {
   const messages = [], timers = [];
   let conversions = 0;
+  let signatureCalls = 0;
   let raw = [{ kind: 'html', key: 'heading', html: '<h3>Heading</h3>', text: '', isComplete: true }];
   const { AiPresentationWorkerTask, normalizeBlockBoundaryWhitespace } = loadUts('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts',
     ['AiPresentationWorkerTask', 'normalizeBlockBoundaryWhitespace'], {
+      JSON: { ...JSON, stringify(value) { if (raw.includes(value)) signatureCalls++; return JSON.stringify(value); } },
       WorkerTaskImpl: class { postMessage(message) { messages.push(message); } },
       UniAiMdHtmlStreamAdapter: class { getBlocks() { return raw; } },
       nativeRenderBlock(block, done) { conversions++; return { ...block, isComplete: done || block.isComplete }; },
@@ -83,8 +85,10 @@ test('Harmony Worker reuses completed HTML when the final parser output changes 
   const prepare = done => worker.onMessage({ action: 'prepare', id: 'm', theme: 'light', ops: [], done });
   prepare(false); timers.shift()();
   assert.equal(conversions, 1);
+  assert.equal(signatureCalls, 1);
   prepare(true);
   assert.equal(conversions, 1, 'completed block is not prepared again');
+  assert.equal(signatureCalls, 1, 'the unchanged raw entry is not serialized again');
   assert.equal(messages.at(-1).changes.length, 0);
   raw = [{ ...raw[0], html: '\n<h3>Heading</h3>\n' }];
   prepare(true);
@@ -92,6 +96,15 @@ test('Harmony Worker reuses completed HTML when the final parser output changes 
   raw = [{ ...raw[0], html: '<h3>Changed</h3>' }];
   prepare(true);
   assert.equal(messages.at(-1).changes[0].block.html, '<h3>Changed</h3>');
+  assert.equal(signatureCalls, 3);
+  raw[0].html = '<h3>Extended</h3>';
+  prepare(true);
+  assert.equal(signatureCalls, 4, 'in-place merged HTML must invalidate the memo');
+  assert.equal(messages.at(-1).changes[0].block.html, '<h3>Extended</h3>');
+  raw = [{ ...raw[0] }];
+  prepare(true);
+  assert.equal(signatureCalls, 5, 'a replaced entry is checked even when its content is identical');
+  assert.equal(messages.at(-1).changes.length, 0);
   assert.equal(normalizeBlockBoundaryWhitespace(' <span>inline</span> '), ' <span>inline</span> ');
   assert.equal(normalizeBlockBoundaryWhitespace('\n<p>  keep  </p>\n'), '<p>  keep  </p>');
 });

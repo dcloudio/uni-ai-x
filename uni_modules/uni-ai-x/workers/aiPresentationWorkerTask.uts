@@ -22,6 +22,15 @@ const STREAM_PRESENTATION_INTERVAL = 64
 const STREAM_PRESENTATION_INTERVAL = 288
 // #endif
 
+// #ifdef APP-HARMONY
+type RawBlockSignature = {
+	source: UniAiMdHtmlRenderBlock
+	html: string
+	finalizesBlock: boolean
+	signature: string
+}
+// #endif
+
 class PresentationEntry {
 	// Merge adjacent ordinary HTML so headings, paragraphs and lists share one RichText.
 	// Harmony must preserve its existing HTML block boundaries and tail semantics.
@@ -33,6 +42,9 @@ class PresentationEntry {
 	// #endif
 	blocks: MarkdownTextRenderBlock[] = []
 	sources: string[] = []
+	// #ifdef APP-HARMONY
+	sourceSignatures: RawBlockSignature[] = []
+	// #endif
 	sent: MarkdownTextRenderBlock[] = []
 	version = 0
 	timer = 0
@@ -177,11 +189,25 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		const raw = entry.adapter.getBlocks()
 		const blocks: MarkdownTextRenderBlock[] = []
 		const sources: string[] = []
+		// #ifdef APP-HARMONY
+		const sourceSignatures = [] as RawBlockSignature[]
+		// #endif
 		for (let i = 0; i < raw.length; i++) {
 			// #ifdef APP-HARMONY
 			// Completion only changes a block which was previously incomplete.
 			const finalizesBlock = entry.done && !raw[i].isComplete && raw[i].kind != 'math' && raw[i].kind != 'mermaid'
-			const signature = (JSON.stringify(raw[i]) ?? '') + ':' + finalizesBlock.toString()
+			// The stream adapter only mutates the HTML of an inserted entry.
+			// Other edits replace the entry, so its old raw signature can be reused.
+			const previousSignature = i < entry.sourceSignatures.length ? entry.sourceSignatures[i] : null
+			let signature = ''
+			if (previousSignature != null && previousSignature.source === raw[i] &&
+				previousSignature.html == raw[i].html && previousSignature.finalizesBlock == finalizesBlock) {
+				signature = previousSignature.signature
+				sourceSignatures.push(previousSignature)
+			} else {
+				signature = (JSON.stringify(raw[i]) ?? '') + ':' + finalizesBlock.toString()
+				sourceSignatures.push({ source: raw[i], html: raw[i].html, finalizesBlock: finalizesBlock, signature: signature } as RawBlockSignature)
+			}
 			// #endif
 			// #ifndef APP-HARMONY
 			const signature = (JSON.stringify(raw[i]) ?? '') + ':' + entry.done.toString()
@@ -226,6 +252,9 @@ export class AiPresentationWorkerTask extends WorkerTaskImpl {
 		const previous = entry.blocks
 		entry.contextDirty = false
 		entry.sources = sources
+		// #ifdef APP-HARMONY
+		entry.sourceSignatures = sourceSignatures
+		// #endif
 		const publishPrepared = (prepared: MarkdownTextRenderBlock[]) => {
 			if (this.entries.get(id) != entry || entry.version != version) return
 			entry.blocks = prepared
