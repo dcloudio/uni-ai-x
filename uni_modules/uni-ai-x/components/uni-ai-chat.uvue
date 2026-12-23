@@ -923,7 +923,12 @@
 	// #endif
 	let enteredStreamingChat = false
 	// #ifndef MP-WEIXIN
+	// #ifdef APP-HARMONY
+	const bottomFollowMaxSpeed = 1000
+	// #endif
+	// #ifndef APP-HARMONY
 	const bottomFollowMaxSpeed = 800
+	// #endif
 	const bottomFollowAcceleration = 2400
 	const bottomFollowSlowdownSeconds = 0.28
 	const bottomFollowRestartDistance = 24

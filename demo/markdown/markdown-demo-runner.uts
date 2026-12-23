@@ -37,8 +37,14 @@ const DEMO_STREAM_BATCH_SIZE = 10
 const INTERNAL_DEMO_STREAM_BATCH_SIZE = 10
 const INTERNAL_DEMO_STREAM_INTERVAL = 50
 const DEMO_STREAM_INTERVAL = 200
+// #ifdef APP-HARMONY
+const FULL_DEMO_STREAM_INTERVAL = 35
+const FULL_DEMO_STREAM_BATCH_SIZE = 25
+// #endif
+// #ifndef APP-HARMONY
 const FULL_DEMO_STREAM_INTERVAL = 50
 const FULL_DEMO_STREAM_DURATION = 3500
+// #endif
 const DEMO_BLOCK_INTERVAL = DEMO_RENDER_INTERVAL
 
 function readSnapshotString(snapshot: UTSJSONObject, key: string, defaultValue: string = ''): string {
@@ -154,9 +160,14 @@ export default class MarkdownDemoRunner {
 			return
 		}
 
-		// 快速版约 3.5 秒发完；内部演示每 50 毫秒输出 10 字符，理论约 200 字符/秒。
+		// 鸿蒙完整示例采用真机实验验证的发送节奏；内部演示每 50 毫秒输出 10 字符。
 		const chunkSize = scenarioId == FULL_MARKDOWN_SCENARIO_ID && !this.throttled
+			// #ifdef APP-HARMONY
+			? FULL_DEMO_STREAM_BATCH_SIZE
+			// #endif
+			// #ifndef APP-HARMONY
 			? Math.ceil(this.blockText.length * FULL_DEMO_STREAM_INTERVAL / FULL_DEMO_STREAM_DURATION)
+			// #endif
 			: (scenarioId == FULL_MARKDOWN_SCENARIO_ID && this.throttled
 				? INTERNAL_DEMO_STREAM_BATCH_SIZE
 				: (scenarioId == 'math' ? this.blockText.length : DEMO_STREAM_BATCH_SIZE))
