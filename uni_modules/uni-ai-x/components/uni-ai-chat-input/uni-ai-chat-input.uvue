@@ -1,7 +1,7 @@
 <template>
 	<view id="chat-composer-shell" class="composer-shell">
     <view class="composer-card-region">
-    <view v-show="keyboardHeight == 0 && !isFullscreenLayout && !voiceHolding" class="composer-bottom-mask" :style="{height: (56 + composerSafeBottom) + 'px'}" />
+	<view v-show="keyboardHeight == 0 && !isFullscreenLayout && !voiceHolding" class="composer-bottom-mask" :style="{height: (56 + composerSafeBottom) + 'px'}" />
 	<view id="chat-input-container" class="chat-input" :class="[isFullscreenLayout ? 'chat-input-fullscreen' : '', voiceHolding ? (composerState.voiceCancel ? 'chat-input-canceling' : 'chat-input-recording') : '', keyboardHeight > 0 ? 'chat-input-keyboard-open' : '']"
 		:style="{height: chatInputHeight, width: isFullscreenLayout ? fullscreenInputWidth : 'auto'}">
 		<uni-ai-draft-images v-if="uniAi.imgList.length > 0 && !voiceHolding" />
@@ -31,11 +31,11 @@
 			:focus="inputFocused" @focus="onInputFocus" @blur="onInputBlur" :auto-height="false"
 		></textarea>
 		</view>
-		<view v-show="!voiceHolding" class="chat-input-toolbar" :class="isFullscreenLayout ? 'chat-input-toolbar-fullscreen' : ''"
+		<view id="chat-input-toolbar" v-show="!voiceHolding" class="chat-input-toolbar" :class="isFullscreenLayout ? 'chat-input-toolbar-fullscreen' : ''"
 			:style="{bottom: isFullscreenLayout ? (keyboardHeight > 0 ? (keyboardHeight + 5) + 'px' : 'env(safe-area-inset-bottom)') : 'auto'}">
 			<input-tool-bar @scrollToLastMsg="scrollToLastMsg" @click.stop />
 		</view>
-		<view class="chat-input-keyboard-cover"
+		<view id="chat-input-keyboard-cover" class="chat-input-keyboard-cover"
 			:class="[isFullscreenLayout ? 'chat-input-keyboard-cover-fullscreen' : '', keyboardHeight > 0 ? 'chat-input-keyboard-cover-keyboard' : '']"
 			:style="{height: (isFullscreenLayout ? keyboardHeight : 0) + 'px'}"></view>
 	</view>
@@ -123,11 +123,44 @@
 	}
 
 	function onKeyboardheightchange(res: UniInputKeyboardHeightChangeEvent) {
+		// APP uses the frame-synchronous global animation listener below.
+		// #ifndef APP
 		if (layoutTransitioning.value) {
 			return
 		}
 		keyboardHeight.value = res.detail.height
+		// #endif
 	}
+
+	// #ifdef APP
+	function onKeyboardAnimationChange(res: UniKeyboardAnimationChangeEvent) {
+		if (layoutTransitioning.value) {
+			return
+		}
+		const chatScrollBox = uni.getElementById('chat-scroll-box')
+		const composerShell = uni.getElementById('chat-composer-shell')
+		const composerFooterHeight = 26 + composerSafeBottom.value
+		const normalLayoutOffset = Math.max(0, res.height - composerFooterHeight)
+		const hasMessages = (uniAi.currentChat?.msgList.length ?? 0) > 0
+		if (!isFullscreenLayout.value) {
+			const transform = `translateY(-${normalLayoutOffset}px)`
+			chatScrollBox?.style.setProperty('transform', hasMessages ? transform : 'translateY(0px)')
+			composerShell?.style.setProperty('transform', transform)
+		} else {
+			chatScrollBox?.style.setProperty('transform', 'translateY(0px)')
+			composerShell?.style.setProperty('transform', 'translateY(0px)')
+			uni.getElementById('chat-input-toolbar')?.style.setProperty('bottom', res.height > 0 ? `${res.height + 5}px` : 'env(safe-area-inset-bottom)')
+			uni.getElementById('chat-input-keyboard-cover')?.style.setProperty('height', `${res.height}px`)
+		}
+	}
+
+	onMounted(() => {
+		uni.onKeyboardAnimationChange(onKeyboardAnimationChange)
+	})
+	onUnmounted(() => {
+		uni.offKeyboardAnimationChange(onKeyboardAnimationChange)
+	})
+	// #endif
 
 	function onInputFocus() {
 		composerState.attachments = false
