@@ -2,12 +2,14 @@
 <template>
 	<view class="nav-bar">
 		<view class="nav-bar-left">
-			<uni-icons type="left" size="20" color="#000" @click="back"></uni-icons>
+			<uni-ai-icon name="chevron-left-outline" size="20" color="#000" @click="back" />
 		</view>
 		<text class="nav-bar-title">{{title}}</text>
 		<view class="nav-bar-right">
-			<!-- #ifdef APP -->
-			<uni-icons type="refresh" size="20" color="#000" @click="refresh"></uni-icons>
+			<!-- #ifndef MP -->
+			<view class="external-browser-button" hover-class="external-browser-button-active" @click.stop="openInExternalBrowser">
+				<uni-ai-icon class="external-browser-icon" name="globe-outline" size="24" color="#000" />
+			</view>
 			<!-- #endif -->
 		</view>
 	</view>
@@ -15,23 +17,35 @@
 </template>
 
 <script lang="uts" setup>
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
+	// #ifdef APP
+	import { openSchema } from '@/uni_modules/uts-openSchema'
+	// #endif
+
 	const url = ref<string>("")
 	const title = ref<string>("")
+	function browserFallback() {
+		uni.showModal({ title: tr('未能切换到浏览器', 'Could not open browser'), content: tr('请检查系统是否允许打开外部应用，或复制链接到浏览器打开。', 'Check permission to open external apps, or copy the link to a browser.'), confirmText: tr('复制链接', 'Copy link'),
+			success: (res) => { if (res.confirm) uni.setClipboardData({ data: url.value }) } })
+	}
 	
 	onLoad((param) => {
-		const urlParam = param["url"] as string;
+		const rawUrlParam = param["url"] as string;
+		let urlParam = rawUrlParam ?? '';
+		try { urlParam = decodeURIComponent(urlParam) ?? urlParam } catch (_) { }
 		title.value = (param["title"] ?? urlParam) as string;
-		if (urlParam.substring(0, 4) != 'http') {
+		if (!/^https?:\/\/[^\s/]+/i.test(urlParam)) {
 			uni.showModal({
-				title: "错误",
-				content: '不是一个有效的网站链接,' + '"' + urlParam + '"',
+				title: tr('错误', 'Error'),
+				content: tr('不是一个有效的网站链接,', 'Invalid website URL: ') + '"' + urlParam + '"',
 				showCancel: false,
-				confirmText: "知道了",
+				confirmText: tr('知道了', 'OK'),
 				complete: () => {
 					uni.navigateBack()
 				}
 			});
-			title.value = "页面路径错误"
+			title.value = tr('页面路径错误', 'Invalid page URL')
 		} else {
 			url.value = urlParam;
 		}
@@ -44,35 +58,59 @@
 	}
 	
 	const webviewError = (event: UniWebViewErrorEvent) => {
-		console.log('webviewError', event);
+		console.error('webviewError', event);
 	}
 	
 	const back = () => {
 		uni.navigateBack()
 	}
-	
-	// #ifdef APP
-	const refresh = () => {
-		uni.createWebviewContext('webview')?.reload()
+
+	const openInExternalBrowser = () => {
+		if (url.value.length == 0) return
+		// #ifdef APP
+		try {
+			openSchema(url.value)
+		} catch (_) {
+			browserFallback()
+		}
+		// #endif
+		// #ifdef WEB
+		if (window.open(url.value, '_blank') == null) browserFallback()
+		// #endif
 	}
-	// #endif
+
 </script>
 <style lang="scss">
 	/* 蒸汽模式：仅单层 class */
 	.nav-bar {
 		flex-direction: row;
 		padding: 10px;
-		/* #ifndef WEB */
-		padding-top: env(safe-area-inset-top);
-		/* #endif */
+		padding-top: var(--status-bar-height);
 		justify-content: space-between;
 		border-bottom: 1px solid #ccc;
 	}
 
 	.nav-bar-left,
 	.nav-bar-right {
-		width: 25px;
+		width: 52px;
+		height: 24px;
+		flex-direction: row;
 		align-items: center;
+	}
+
+	.nav-bar-right {
+		justify-content: flex-end;
+	}
+
+	.external-browser-button {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.external-browser-button-active {
+		opacity: 0.55;
 	}
 
 	.nav-bar-title {

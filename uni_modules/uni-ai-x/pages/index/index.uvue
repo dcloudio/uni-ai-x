@@ -1,187 +1,352 @@
 <template>
-	<view class="uni-ai-page" ref="uni-ai-page" :class="[showMenu ? 'uni-ai-page-showMenu' : '', `ui-theme-${uiTheme}`]" :style="{transform: `translateX(${translateX}px)`}" @touchstart="touchStart" @touchmove="touchMove" @touchend="touchEnd" @touchcancel="touchEnd">
-		<uni-ai-menu @close-menu="closeMenu"></uni-ai-menu>
-		<uni-ai-chat :show-menu="showMenu" :translate-x="translateX" @change-menu="changeMenu" @close-menu="closeMenu"></uni-ai-chat>
-		<!-- 用于非 Android 端测量文字宽度的容器 -->
-		<!-- #ifndef APP-ANDROID -->
-		<view class="hidden"  style="flex-direction: row;width: 1000%;height: 0;">
-			<text v-for="item in measureTextWidthInfos" :key="item.id" :id="item.id" :style="{fontSize: item.fontSize + 'px'}">{{item.text}}</text>
+	<view class="uni-ai-page-root">
+		<view class="uni-ai-page uni-theme-root" ref="uni-ai-page"
+			:class="showMenu ? 'uni-ai-page-showMenu' : ''"
+			>
+			<uni-ai-menu :show-menu="showMenu" @close-menu="closeMenu" @open-setting="openSetting"></uni-ai-menu>
+			<uni-ai-chat :show-menu="showMenu" @change-menu="changeMenu" @close-menu="closeMenu" @source="openSource"></uni-ai-chat>
+			<view v-if="showMenu" class="uni-ai-menu-mask uni-ai-menu-mask-show" @click="closeMenu"></view>
+			<!-- <fps v-if="showFps" /> -->
+			<!-- #ifdef APP || WEB -->
+			<web-view v-if="showProxyWeb" class="uni-ai-proxy-web" id="proxy-web"
+				:src="proxyWebUrl"
+				@load="proxyWebLoad" @message="proxyWebMsg"></web-view>
+			<!-- #endif -->
 		</view>
-		<!-- #endif -->
-		<!-- #ifndef MP-WEIXIN -->
-		<web-view class="hidden" id="proxy-web" src="/uni_modules/uni-ai-x/static/proxy-web/proxy-web.html" @message="proxyWebMsg"></web-view>
+		<uni-ai-x-setting ref="uniAiXSettingRef"></uni-ai-x-setting>
+		<uni-ai-source-sheet v-if="sourceMessageId.length > 0" :sources="selectedSources" :selected-id="selectedSourceId" @close="closeSources" />
+		<!-- #ifdef APP-ANDROID -->
+		<uni-ai-official-feature-switch />
 		<!-- #endif -->
 	</view>
 </template>
 
 <script lang="uts" setup>
+	import { getAiWindowInfo, invalidateAiWindowInfo, refreshAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
 	import uniAiMenu from '@/uni_modules/uni-ai-x/components/uni-ai-menu.uvue'
+	// #ifdef APP-ANDROID
+	import uniAiOfficialFeatureSwitch from '@/uni_modules/uni-ai-x/components/uni-ai-official-feature-switch.uvue'
+	import { officialFeatureSwitch, resolveOfficialFeatureSwitch } from '@/uni_modules/uni-ai-x/sdk/official-feature-switch.uts'
+	// #endif
 	import uniAiChat from '@/uni_modules/uni-ai-x/components/uni-ai-chat.uvue'
+	// import fps from '@/uni_modules/uni-ai-x/components/fps/fps.uvue'
+	import { uniAi } from '@/uni_modules/uni-ai-x/sdk'
+	import { watchDocumentDraftModel } from '@/uni_modules/uni-ai-x/sdk/document-drafts.uts'
+	watchDocumentDraftModel()
+	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
+	uniAi.initializeSettings()
+	uniAi.restoreLanguage()
+	onShow(() => { getAiWindowInfo(); uniAi.restoreLanguage() })
+	onHide(invalidateAiWindowInfo)
+	getAiWindowInfo()
+	import { clearCodeHighlightCache, releaseCodeHighlightSessions } from '@/uni_modules/uni-ai-x/sdk/parseCode.uts'
+	// #ifdef APP-ANDROID
+	import { releaseAllUniAiMdStreams } from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
+	// #endif
+	import { MsgItem, SearchSource } from '@/uni_modules/uni-ai-x/types.uts'
+	import uniAiSourceSheet from '@/uni_modules/uni-ai-x/components/uni-ai-source-sheet.uvue'
+	const sourceMessageId = ref('')
+	const selectedSourceId = ref(0)
+	const selectedSources = computed<SearchSource[]>(() => {
+		const message = uniAi.currentChat?.msgList.find((item: MsgItem): boolean => item._id == sourceMessageId.value)
+		return message?.search?.sources ?? [] as SearchSource[]
+	})
+	function openSource(messageId: string, id: number) {
+		const message = uniAi.currentChat?.msgList.find((item: MsgItem): boolean => item._id == messageId)
+		if (message?.search == null || message.search!.sources.length == 0) return
+		if (id > 0 && !message.search!.sources.some((source: SearchSource): boolean => source.id == id)) return
+		sourceMessageId.value = messageId
+		selectedSourceId.value = id
+	}
+	function closeSources() { sourceMessageId.value = '' }
+	watch(() => uniAi.currentChat?.id, () => { closeSources() })
+	watch((): string => uniAi.chat.activeId, (_newId: string, oldId: string) => {
+		// 新会话可能已开始准备高亮，只释放离开会话的状态；最后一批结果仍交付给消息快照。
+		const previous = uniAi.chat.datas.find(chat => chat.id == oldId)
+		previous?.msgList.forEach((msg: MsgItem) => { releaseCodeHighlightSessions(msg._id, true) })
+	}, { flush: 'sync' })
+	onResize((event: OnResizeOptions) => {
+		refreshAiWindowInfo(event.size.windowWidth, event.size.windowHeight)
+	})
+	// #ifdef APP
+	import checkUpdate from '@/uni_modules/uni-upgrade-center-app/utils/check-update'
+	// #endif
+	// #ifdef APP || WEB
 	import proxyWeb from '@/uni_modules/uni-ai-x/sdk/proxy-web.uts'
-	import {uiTheme} from '@/uni_modules/uni-ai-x/sdk'
-	import utils from '@/uni_modules/uni-ai-x/sdk/utils.uts'
+	// #endif
+	// #ifdef APP
+	const proxyWebUrl = '/static/app/proxy-web/proxy-web.html'
+	// #endif
+	// #ifdef WEB
+	const proxyWebUrl = '/static/web/proxy-web/proxy-web.html?v=mermaid-size-3'
+	// #endif
 	
-	
-	const startX = ref<number>(0)
-	const translateX = ref<number>(-260)
-	const isDragging = ref<boolean>(false)
-	const isMoveing = ref<boolean>(false)
 	const showMenu = ref<boolean>(false)
-	
+	// 仅供聊天组件判断遮罩状态
+	// const showFps: boolean = false
+	const uniAiXSettingRef = ref<ComponentPublicInstance | null>(null)
+	onBackPress((): boolean => {
+		// #ifdef APP-ANDROID
+		if (officialFeatureSwitch.visible) { resolveOfficialFeatureSwitch(false); return true }
+		// #endif
+		if (sourceMessageId.value.length > 0) {
+			closeSources()
+			return true
+		}
+		return false
+	})
+
 	const setMenu = (show: boolean) => {
 		showMenu.value = show
-		translateX.value = show ? 0 : -260
 	}
-	
+
 	const changeMenu = () => {
 		setMenu(!showMenu.value)
 	}
-	
-	const touchStart = (event: TouchEvent) => {
-		startX.value = event.touches[0].pageX
-	}
-	
-	const touchMove = (event: TouchEvent) => {
-		if (!isDragging.value) return
-		isMoveing.value = true
-		
-		const currentX = event.touches[0].pageX
-		const diffX = currentX - startX.value
-		
-		let newTranslateX = showMenu.value ? diffX : -260 + diffX
-		
-		if (newTranslateX > 0) newTranslateX = 0
-		if (newTranslateX < -260) newTranslateX = -260
-		
-		translateX.value = newTranslateX
-	}
-	
-	const touchEnd = () => {
-		nextTick(()=>{
-			isMoveing.value = false
-		})
-		if (!isDragging.value) return
-		isDragging.value = false
-		if (translateX.value > -130) {
-			setMenu(true)
-		} else {
-			setMenu(false)
-		}
-	}
-	
+
 	const closeMenu = () => {
-		if (isMoveing.value) return
 		setMenu(false)
 	}
 
+	// #ifdef APP
+	let settingsMenuCloseTimer = -1
+	const finishSettingsMenuClose = () => {
+		if (settingsMenuCloseTimer < 0) return
+		clearTimeout(settingsMenuCloseTimer)
+		settingsMenuCloseTimer = -1
+		closeMenu()
+	}
+	// 快速返回时立即完成收起，避免延迟任务影响返回后的菜单操作。
+	onShow(finishSettingsMenuClose)
+	onUnmounted(finishSettingsMenuClose)
+	// #endif
+
+	const openSetting = () => {
+		// #ifndef APP
+		closeMenu()
+		// #endif
+		uni.navigateTo({
+			url: '/uni_modules/uni-ai-x/pages/settings/settings',
+			success: () => {
+				// #ifdef APP
+				// 默认转场约 300ms；等设置页覆盖主页面后再收起底下的菜单。
+				settingsMenuCloseTimer = setTimeout(finishSettingsMenuClose, 350)
+				// #endif
+			}
+		})
+	}
+
+	// 模型不支持图像理解时，点击"去设置"直接打开模型选择弹窗
+	const openModelPopup = () => {
+		uniAiXSettingRef.value?.$callMethod('openModelPopup')
+	}
+
+	onMounted(() => {
+		uniAi.onOpenSetting(openModelPopup)
+		const notices = uniAi.consumeSettingNotices()
+		if (notices.length > 0) {
+			setTimeout(() => {
+				uni.showModal({
+					title: tr('模型设置已调整', 'Model settings updated'),
+					content: notices.join('\n'),
+					showCancel: false,
+					confirmText: tr('知道了', 'OK')
+				})
+			}, 300)
+		}
+	})
+
+	onReady(() => {
+		// #ifdef APP
+		checkUpdate().catch((error) => {
+			const result = error as any
+			if (result == null || (result.code != 0 && result.code != -101)) {
+				console.error('检查应用更新失败', error)
+			}
+		})
+		// #endif
+	})
+
+	onUnmounted(() => {
+		// #ifdef APP-ANDROID
+		releaseAllUniAiMdStreams()
+		// #endif
+		clearCodeHighlightCache(true)
+		uniAi.offOpenSetting(openModelPopup)
+		// #ifdef APP || WEB
+		cancelProxyWebRelease()
+		proxyWebMountToken += 1
+		proxyWeb.setEnsureHandler(null)
+		proxyWeb.setRequestListener(null)
+		proxyWeb.release()
+		// #endif
+	})
+
+	// #ifdef APP || WEB
+	// 按会话懒加载：只有当前会话出现公式/图表时才创建 web-view，切换会话后释放
+	const showProxyWeb = ref<boolean>(false)
+	let proxyWebMountToken = 0
+	let proxyWebReleasePending = false
+	let proxyWebReleaseTimer = -1
+
 	const proxyWebMsg = (e: UniWebViewMessageEvent) => {
-		// console.log('proxyWebMsg', e)
 		proxyWeb.onWebMsg(e)
 	}
 
-
-	// 测量文字宽度的方法
-	type MeasureTextWidthInfo = {
-		id: string,
-		text: string,
-		fontSize?: number
+	const tryInitProxyWebContext = (): boolean => {
+		// #ifdef WEB
+		const proxyWebContext = document.getElementById('proxy-web')
+		// #endif
+		// #ifdef APP
+		const proxyWebContext = uni.getElementById('proxy-web') as UniWebViewElement
+		// #endif
+		if (proxyWebContext == null) return false
+		proxyWeb.init(proxyWebContext!)
+		return true
 	}
 
-	// #ifndef APP-ANDROID
-	const proxy = getCurrentInstance()?.proxy
-	const measureTextWidthInfos = ref<MeasureTextWidthInfo[]>([])
-	utils.measureTextWidth = async (text: string, fontSize?: number) => {
-		fontSize = fontSize ?? 16
-		// 创建一个文本节点
-		const id = `measure-text-width-${measureTextWidthInfos.value.length}`
-		measureTextWidthInfos.value.push({id, text, fontSize})
-		return new Promise((resolve) => {
-			setTimeout(() => {
-				uni.createSelectorQuery().in(proxy).select(`#${id}`)
-					.boundingClientRect().exec((ret) => {
-						resolve(ret.length == 0 ? 0 : ret[0]?.width ?? 0)
-						// 删除节点
-						measureTextWidthInfos.value = measureTextWidthInfos.value.filter((item) => item.id != id)
-					})
-			},1000)
-		})
+	const proxyWebLoad = (_e: UniWebViewLoadEvent) => {
+		if (tryInitProxyWebContext()) proxyWeb.markReady()
 	}
+
+	// web-view 由 v-if 挂载后，元素出现即回填上下文；就绪态由 @load / DOMContentLoaded 回调置位
+	const pollProxyWebContext = (token: number, attempt: number) => {
+		if (token != proxyWebMountToken) return
+		if (tryInitProxyWebContext()) return
+		if (attempt >= 50) return
+		setTimeout(() => {
+			pollProxyWebContext(token, attempt + 1)
+		}, 100)
+	}
+
+	const cancelProxyWebRelease = () => {
+		if (!proxyWebReleasePending) return
+		proxyWebReleasePending = false
+		if (proxyWebReleaseTimer >= 0) {
+			clearTimeout(proxyWebReleaseTimer)
+			proxyWebReleaseTimer = -1
+		}
+	}
+
+	const ensureProxyWeb = () => {
+		cancelProxyWebRelease()
+		if (showProxyWeb.value) return
+		proxyWebMountToken += 1
+		// console.log('[proxy-web] load: 会话需要渲染公式/图表，创建 WebView')
+		showProxyWeb.value = true
+		pollProxyWebContext(proxyWebMountToken, 0)
+	}
+
+	// 延迟释放：若新会话在同一批次内也需要渲染，会被 ensure/请求取消，避免无谓的销毁重建
+	const scheduleProxyWebRelease = (oldId: string, newId: string) => {
+		if (proxyWebReleasePending) return
+		proxyWebReleasePending = true
+		proxyWebReleaseTimer = setTimeout(() => {
+			proxyWebReleaseTimer = -1
+			if (!proxyWebReleasePending) return
+			proxyWebReleasePending = false
+			proxyWebMountToken += 1
+			if (showProxyWeb.value) {
+				// console.log('[proxy-web] release: 会话切换释放 WebView ' + oldId + ' -> ' + newId)
+			}
+			showProxyWeb.value = false
+			proxyWeb.release()
+		}, 0)
+	}
+
+	watch((): string => uniAi.chat.activeId, (newId: string, oldId: string) => {
+		if (oldId.length == 0) return
+		scheduleProxyWebRelease(oldId, newId)
+	}, { flush: 'sync' })
 	// #endif
-	
+
 	onMounted(() => {
 		// #ifdef WEB
 		window.addEventListener('resize', () => {
 			setMenu(window.innerWidth > 960)
 		})
-		const proxyWebContext = document.getElementById('proxy-web')
+		setMenu(window.innerWidth > 960)
 		// #endif
-		// #ifdef APP
-		const proxyWebContext = uni.getElementById('proxy-web')
-		// #endif
-		// #ifdef MP-WEIXIN
-		const proxyWebContext = uni.createWebviewContext('proxy-web')
-		// #endif
-		// #ifndef MP-WEIXIN
-		proxyWeb.init(proxyWebContext!)
+		// #ifdef APP || WEB
+		proxyWeb.setEnsureHandler(() => {
+			ensureProxyWeb()
+		})
+		proxyWeb.setRequestListener(() => {
+			cancelProxyWebRelease()
+		})
 		// #endif
 	})
 </script>
 
 <style lang="scss">
 @import '@/uni_modules/uni-ai-x/static/css/variables.scss';
-.web-view {
-	width: 100%;
-	flex: 1;
+
+.uni-ai-page-root {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	overflow: hidden;
 }
-.uni-ai-page {
+
+.uni-ai-proxy-web {
 	position: fixed;
-	// #ifdef H5
-	width: calc(100% + 260px);
-	// #endif
-	transform: translateX(-260px);
+	top: -1100px;
+	right: 0;
+	width: 100%;
+	height: 400px;
+	z-index: 100;
+}
+
+.uni-ai-page {
+	position: absolute;
+	top: 0;
+	right: 0;
+	justify-content: flex-end;
+	width: 200%;
 	height: 100%;
 	flex-direction: row;
 	background-color: var(--bg-primary);
+	transform: translateX(0);
 	transition: transform 0.3s;
 }
 
 .uni-ai-page-showMenu {
-	transform: translateX(0) !important;
+	transform: translateX(calc(50% - 44px));
 }
 
-/* 蒸汽模式：单层 class，子组件需加对应 class 才能生效 */
-.uni-ai-msg-table-uni-table {
-	background-color: var(--uni-table-bg-color) !important;
+.uni-ai-menu-mask {
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 50%;
+	height: 100%;
+	z-index: 30;
+	background-color: rgba(0, 0, 0, 0.3);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 1s;
 }
 
-.uni-ai-msg-table-uni-table-th,
-.uni-ai-msg-table-uni-table-td,
-.uni-ai-msg-table-table--border {
-	border: 1px solid var(--uni-table-border-color) !important;
-}
-
-.uni-ai-msg-table-uni-table-text {
-	color: var(--uni-table-color) !important;
+.uni-ai-menu-mask-show {
+	opacity: 1;
+	pointer-events: auto;
 }
 
 /* #ifdef H5 */
 @media screen and (min-device-width:960px){
 	.uni-ai-page {
-		transition: transform 0.3s, width 0.3s;
+		width: calc(100% + 260px);
 	}
+	.uni-ai-page { transition: transform 0.3s, width 0.3s; }
 	.uni-ai-page-showMenu {
-		width: 100%;
+		transform: translateX(0) !important;
+		width: calc(100%) !important;
+	}
+	.uni-ai-menu-mask {
+		display: none;
 	}
 }
 /* #endif */
-.hidden {
-	position: fixed;
-	// bottom: 100px;
-	top: -1100px;
-	right: 0;
-	width: 100%;
-	height: 400px;
-	border: 1px solid red;
-	z-index: 100;
-}
 </style>

@@ -1,0 +1,187 @@
+import { MarkdownToken } from '@/uni_modules/uni-cmark/utssdk/interface.uts'
+import type { MarkdownTextRenderBlock, CodePresentationLine } from './native-presentation.uts'
+import { markdownCodeTokenToRichTextNodes } from './markdown-rich-text.uts'
+import { requestCachedCodeText, ParseCodeTextRes } from './code-highlight.uts'
+
+function escapeCodeHtml(text: string): string {
+	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+function codeNodeHtml(node: UTSJSONObject): string {
+	if ((node['type'] as string | null) == 'text') return escapeCodeHtml((node['text'] as string | null) ?? '')
+	const name = node['name'] as string | null
+	if (name == 'br') return '<br/>'
+	if (name == null) return ''
+	let html = '<' + name
+	const attrs = node['attrs'] as UTSJSONObject | null
+	if (attrs != null) {
+		const style = attrs['style'] as string | null
+		if (style != null) html += ' style="' + escapeCodeHtml(style) + '"'
+	}
+	html += '>'
+	const children = node['children'] as UTSJSONObject[] | null
+	if (children != null) for (let i = 0; i < children.length; i++) html += codeNodeHtml(children[i])
+	return html + '</' + name + '>'
+}
+
+export function buildCodeLineHtml(text: string, language: string, tokens: MarkdownToken[][]): string {
+	// 原生 rich-text 会折叠空块，用占位空格保留空行；源码仍保存在 line.text。
+	const token: MarkdownToken = {} as MarkdownToken
+	token.type = 'code_block'
+	token.lang = language
+	token.text = text.length == 0 ? '\u00A0' : text
+	token.codeTokens = text.length == 0 ? [] as MarkdownToken[][] : tokens
+	const nodes = markdownCodeTokenToRichTextNodes(token)
+	let html = ''
+	for (let i = 0; i < nodes.length; i++) html += codeNodeHtml(nodes[i])
+	return html
+}
+
+function appendCodeLineSuffix(html: string, suffix: string): string {
+	if (suffix.length == 0) return html
+	const close = html.lastIndexOf('</pre>')
+	if (close >= 0) return html.slice(0, close) + escapeCodeHtml(suffix) + html.slice(close)
+	return html + escapeCodeHtml(suffix)
+}
+
+export type CodeHtmlPatch = { prefixLength: number, html: string }
+
+// Boundaries are complete prepared lines, so replacements never cut HTML tags.
+export function buildCodeHtmlPatch(lines: CodePresentationLine[], previous: CodePresentationLine[]): CodeHtmlPatch {
+	const open = '<div style="height:22px;line-height:22px;white-space:pre;">'
+	const close = '</div>'
+	let stable = 0
+	let prefixLength = 0
+	while (stable < lines.length && stable < previous.length &&
+		(lines[stable] === previous[stable] || lines[stable].html == previous[stable].html)) {
+		prefixLength += open.length + lines[stable].html.length + close.length
+		stable++
+	}
+	const parts: string[] = []
+	for (let i = stable; i < lines.length; i++) parts.push(open + lines[i].html + close)
+	return { prefixLength: prefixLength, html: parts.join('') }
+}
+
+// Publish source immediately; highlighting replaces the same blocks asynchronously.
+const codePreparationRevisions = new Map<string, number>()
+
+export function prepareCodeBlocks(messageId: string, blocks: MarkdownTextRenderBlock[],
+	ready: (blocks: MarkdownTextRenderBlock[]) => void, previous: MarkdownTextRenderBlock[] = []) {
+	const codeBlocks = blocks.filter((block: MarkdownTextRenderBlock): boolean => block.kind == 'code')
+	const previousByKey = new Map<string, MarkdownTextRenderBlock>()
+	for (let i = 0; i < previous.length; i++) previousByKey.set(previous[i].key, previous[i])
+	const requestRevisions = new Map<string, number>()
+	for (let i = 0; i < codeBlocks.length; i++) {
+		const block = codeBlocks[i]
+		const key = messageId + '\u001f' + block.key
+		const nextRevision = (codePreparationRevisions.get(key) ?? 0) + 1
+		codePreparationRevisions.set(key, nextRevision)
+		requestRevisions.set(block.key, nextRevision)
+	}
+	const unchanged = new Set<string>()
+	const publish = () => {
+		// Snapshot identity must change for row caches; unchanged line objects stay shared.
+		ready(blocks.map((block: MarkdownTextRenderBlock): MarkdownTextRenderBlock => {
+			// Typed native object spread uses reflective assign. Copy display fields
+			// explicitly so token/line arrays remain shared immutable snapshots.
+			return block.kind == 'code' ? {
+				kind: block.kind, key: block.key, html: block.html, text: block.text,
+				language: block.language, isComplete: block.isComplete,
+				columnWidths: block.columnWidths, rowTextWidths: block.rowTextWidths,
+				codeTokens: block.codeTokens, codeLines: block.codeLines,
+				codeHighlightedText: block.codeHighlightedText, codeCompleteLines: block.codeCompleteLines,
+				codeHeight: block.codeHeight, codeHtml: block.codeHtml, codeContentHeight: block.codeContentHeight,
+				level: block.level, indent: block.indent, marker: block.marker, quoteDepth: block.quoteDepth,
+				mermaidImageSource: block.mermaidImageSource, mermaidRenderTheme: block.mermaidRenderTheme,
+				mermaidRenderFailed: block.mermaidRenderFailed,
+				table: block.table, math: block.math,
+				svgSource: block.svgSource, svgWidth: block.svgWidth, svgHeight: block.svgHeight
+			} as MarkdownTextRenderBlock : block
+		}))
+	}
+	codeBlocks.forEach((block: MarkdownTextRenderBlock) => {
+		const old = previousByKey.get(block.key)
+		if (old != null && old.language == block.language && old.text == block.text && old.isComplete == block.isComplete &&
+			old.codeCompleteLines == block.codeCompleteLines && old.codeLines != null &&
+			(old.isComplete ? old.codeHighlightedText == old.text : old.codeHighlightedText == old.text.slice(0, old.text.lastIndexOf('\n')))) {
+			block.codeTokens = old.codeTokens
+			block.codeLines = old.codeLines
+			block.codeHighlightedText = old.codeHighlightedText
+			block.codeHeight = old.codeHeight
+			unchanged.add(block.key)
+			return
+		}
+		const matchingOld = old?.language == block.language ? old : null
+		const oldLines = matchingOld?.codeLines ?? [] as CodePresentationLine[]
+		const oldHighlighted = matchingOld?.codeHighlightedText ?? ''
+		// Once a line is highlighted, keep its HTML while the same line receives more streamed text.
+		block.codeHighlightedText = block.text.startsWith(oldHighlighted) ? oldHighlighted : ''
+		block.codeTokens = block.codeHighlightedText.length > 0 ? matchingOld?.codeTokens ?? [] as MarkdownToken[][] : [] as MarkdownToken[][]
+		const texts = block.text.replace(/\r\n/g, '\n').split('\n')
+		const lines = [] as CodePresentationLine[]
+		let samePrefix = true
+		for (let i = 0; i < texts.length; i++) {
+			if (i >= oldLines.length || oldLines[i].text != texts[i]) samePrefix = false
+			if (samePrefix) {
+				lines.push(oldLines[i])
+			} else if (i < oldLines.length && oldHighlighted.length > 0 &&
+				oldHighlighted.startsWith(texts.slice(0, i).join('\n') + (i > 0 ? '\n' : '')) &&
+				oldHighlighted.split('\n').length == i + 1 &&
+				texts[i].startsWith(oldHighlighted.split('\n')[i])) {
+				const stableText = oldHighlighted.split('\n')[i]
+				const suffix = texts[i].slice(stableText.length)
+				lines.push({ text: texts[i], html: appendCodeLineSuffix(oldLines[i].html, suffix) })
+			} else {
+				const tokens = i < block.codeTokens.length ? [block.codeTokens[i]] : [] as MarkdownToken[][]
+				lines.push({ text: texts[i], html: buildCodeLineHtml(texts[i], block.language, tokens) })
+			}
+		}
+		block.codeLines = lines
+		// #ifdef APP-ANDROID
+		block.codeHeight = (Math.max(1, texts.length) * 22 + 16).toString() + 'px'
+		// #endif
+		// #ifndef APP-ANDROID
+		block.codeHeight = (Math.max(1, Number(texts.length)) * 22 + 16).toString() + 'px'
+		// #endif
+	})
+	publish()
+	codeBlocks.forEach((block: MarkdownTextRenderBlock) => {
+		if (unchanged.has(block.key)) return
+		const texts = block.text.replace(/\r\n/g, '\n').split('\n')
+		// #ifdef APP-ANDROID
+		const lineCount = texts.length
+		// #endif
+		// #ifndef APP-ANDROID
+		const lineCount = Number(texts.length)
+		// #endif
+		const count = block.isComplete ? lineCount : Math.min(lineCount, block.codeCompleteLines ?? lineCount - 1)
+		const completedText = texts.slice(0, count).join('\n')
+		if (completedText.length == 0 || completedText == block.codeHighlightedText) return
+		const highlightedText = block.codeHighlightedText ?? ''
+		const highlightedCount = highlightedText.length == 0 ? 0 : highlightedText.split('\n').length
+		const unchangedCount = completedText.startsWith(highlightedText + '\n') ? highlightedCount : 0
+		const requestRevision = requestRevisions.get(block.key) ?? 0
+		const requestText = block.text
+		requestCachedCodeText((result: ParseCodeTextRes) => {
+			const revisionKey = messageId + '\u001f' + block.key
+			if (codePreparationRevisions.get(revisionKey) != requestRevision || block.text != requestText) return
+			if (block.text.replace(/\r\n/g, '\n').split('\n').slice(0, count).join('\n') != completedText) return
+			if (result.error != null) {
+				// Plain source is a terminal presentation too (for example, an unknown language).
+				block.codeHighlightedText = completedText
+				publish()
+				return
+			}
+			block.codeTokens = result.lines
+			block.codeHighlightedText = completedText
+			const lines = (block.codeLines ?? [] as CodePresentationLine[]).slice()
+			for (let i = unchangedCount; i < count; i++) {
+				const tokens = i < result.lines.length ? [result.lines[i]] : [] as MarkdownToken[][]
+				const html = buildCodeLineHtml(lines[i].text, block.language, tokens)
+				if (html != lines[i].html) lines[i] = { text: lines[i].text, html: html }
+			}
+			block.codeLines = lines
+			publish()
+		}, messageId, block.key, completedText, block.language)
+	})
+}

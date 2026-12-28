@@ -1,36 +1,34 @@
 <template>
-	<view class="uni-ai-tool-bar">
+	<view class="uni-ai-tool-bar uni-theme-root" :style="toolBarStyle">
 		<!-- 复制按钮、重新回答按钮 -->
-		<text class="uni-ai-tool-bar-btn uni-ai-tool-bar-btn-loop" @click="loop" v-if="msg.from_uid == 'uni-ai' && isLastAiMsg">{{loopIcon}}</text>
-		<text class="uni-ai-tool-bar-btn uni-ai-tool-bar-btn-copy" @click="copy">{{copyIcon}}</text>
+		<view class="uni-ai-tool-bar-btn" :style="toolBarButtonStyle" @click="copy">
+			<uni-ai-icon name="copy-outline" size="20" :color="toolBarIconColor" />
+		</view>
+		<uni-ai-speech-output v-if="canSpeak && msg.from_uid == 'uni-ai' && msg.body.length > 0" :messageId="msg._id" :text="msg.body" :enabled="props.visible" />
+		<view class="uni-ai-tool-bar-btn uni-ai-tool-bar-retry" :style="toolBarButtonStyle" @click="loop" v-if="msg.from_uid == 'uni-ai' && isLastAiMsg && !isWeatherToolError">
+			<uni-ai-icon name="refresh-outline" size="20" :color="toolBarIconColor" />
+		</view>
+
 		<!-- <view class="btn"  @click="deleteMsg" v-if="aiState != 'processing'">
-			<uni-icons class="delete" type="trash" size="22" color="#999"></uni-icons>
+			<uni-ai-icon class="delete" name="trash-outline" size="22" color="#999" />
 		</view> -->
 	</view>
 </template>
 
 <script lang="uts" setup>
-	import {uniAi, MsgItem} from '@/uni_modules/uni-ai-x/sdk';
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+	import uniAiSpeechOutput from '@/uni_modules/uni-ai-x/components/uni-ai-speech-output.uvue'
+	import {uniAi, MsgItem, uiTheme} from '@/uni_modules/uni-ai-x/sdk';
+	import utils from '@/uni_modules/uni-ai-x/sdk/utils.uts';
+	import { getModelCapabilities } from '@/uni_modules/uni-ai-x/sdk/model-capabilities.uts'
+	const canSpeak = computed<boolean>(() => getModelCapabilities(uniAi.llm.provider, uniAi.llm.model).speechOutput)
 	
-	const props = defineProps<{
+	const props = withDefaults(defineProps<{
 		msg: MsgItem
-	}>()
+		visible?: boolean
+	}>(), { visible: true })
 	
 	const msg = props.msg as MsgItem;
-	
-	const uicon = (code: string) => {
-		// #ifdef APP
-		let codes = code.split('%u');
-		let chars = codes.map(code => {
-			let hexCode = parseInt(code, 16);
-			return String.fromCharCode(hexCode);
-		});
-		return chars.join('');
-		// #endif
-		// #ifndef APP
-		return unescape(`%u${code}`) as string
-		// #endif
-	}
 	
 	const aiState = computed<string>(() => {
 		return uniAi.currentChat!.state
@@ -39,41 +37,58 @@
 	const isLastAiMsg = computed<boolean>(() => {
 		return msg._id == uniAi.lastAiMsg?._id
 	})
-	
-	const copyIcon = computed<string>(() => {
-		return uicon('e60c')
+	const isWeatherToolError = computed<boolean>(() => {
+		const error = msg.error_msg ?? ''
+		return error.includes('天气查询超时') || error.includes('MCP 请求超时') || error.includes('天气查询工具连续三次调用失败') || error.includes('MCP 服务连续三次连接失败') || error.includes('MCP 工具连续三次调用失败')
 	})
 	
-	const loopIcon = computed<string>(() => {
-		return uicon('e633')
+	const toolBarBackgroundColor = computed<string>(() => {
+		return uiTheme.value == 'dark' ? '#25282c' : '#ffffff'
 	})
-	
-	const copy = () => {
-		if (typeof msg.body != 'string') {
-			uni.showToast({
-				title: '消息内容不是字符串',
-				icon: 'none',
-			})
-			return
-		}
+
+	const toolBarIconColor = computed<string>(() => {
+		return uiTheme.value == 'dark' ? '#b0b0b0' : '#8a8a8a'
+	})
+
+	const toolBarStyle = computed<string>(() => {
+		return 'width:100%;height:42px;flex-direction:row;opacity:' + (props.visible ? '1' : '0') + ';background-color:' + toolBarBackgroundColor.value + ';'
+	})
+
+	const toolBarButtonStyle = computed<string>(() => {
+		return 'width:32px;height:36px;align-items:center;justify-content:center;flex-shrink:0;margin-top:6px;margin-right:4px;'
+	})
+
+	const copyToClipboard = (text: string) => {
 		uni.setClipboardData({
-			data: msg.body as string,
+			data: text,
+			showToast: false,
 			success: () => {
-				uni.showToast({
-					title: '复制成功',
-					icon: 'success',
-				})
+				utils.showCopySuccessToast()
+			},
+			fail: () => {
+				utils.showCopyFailureToast()
 			}
 		})
-		console.error('复制成功',msg.body)
 	}
 	
-	const loop = async () => {
-		if (uniAi.currentChat!.state == 'processing') {
-			uniAi.currentChat!.state = 'stop'
-			uniAi.abortRequest()
+	const copy = () => {
+		if (!props.visible) return
+		// 请求出错时错误信息存放于 error_msg，优先复制错误信息，便于用户反馈问题
+		const errorMsg = msg.error_msg
+		if (errorMsg != null && errorMsg.length > 0) {
+			copyToClipboard(errorMsg)
+			return
 		}
-		await nextTick()
+		if (typeof msg.body != 'string') {
+			utils.showCopyFailureToast()
+			return
+		}
+		const result = msg.toolResultText ?? ''
+		copyToClipboard(result.length > 0 ? (msg.body.length > 0 ? msg.body + '\n' : '') + result : msg.body)
+	}
+	
+	const loop = () => {
+		if (!props.visible || uniAi.currentChat!.state == 'processing') return
 		uniAi.resetMsg(msg)
 		uniAi.answerQuestion(msg)
 	}
@@ -84,46 +99,27 @@
 </script>
 
 <style lang="scss">
-	@font-face {
-		// #ifdef WEB
-		font-display: swap;
-		// #endif
-		font-family: uniAiIconFontFamily;
-		src: url('/uni_modules/uni-ai-x/static/font/iconfont.ttf');
-	}
-	@font-face {
-		// #ifdef WEB
-		font-display: swap;
-		// #endif
-		font-family: UniIconsFontFamily;
-		src: url('/uni_modules/uni-icons/components/uni-icons/uniicons.ttf');
-	}
 	.uni-ai-tool-bar {
 		width: 100%;
 		flex-direction: row;
 	}
 
+	.uni-ai-tool-bar-retry {
+		// Together with the preceding button's 4px right margin.
+		margin-left: 4px;
+	}
+
 	.uni-ai-tool-bar-btn {
-		border-radius: 5px;
-		width: 25px;
-		height: 25px;
-		font-size: 20px;
-		line-height: 25px;
-		text-align: center;
+		width: 30px;
+		height: 30px;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
 		margin-top: 5px;
 		margin-right: 15px;
-		color: var(--text-tertiary);
-		transition: color 0.2s ease;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
 	}
 
-	.uni-ai-tool-bar-btn-copy {
-		font-family: uniAiIconFontFamily;
-	}
-
-	.uni-ai-tool-bar-btn-loop {
-		font-family: UniIconsFontFamily;
-	}
 </style>

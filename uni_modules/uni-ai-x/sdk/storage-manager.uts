@@ -1,4 +1,119 @@
 import { ChatItem, MsgItem } from '@/uni_modules/uni-ai-x/types.uts'
+// #ifdef APP-ANDROID
+import { saveAndroidMessageInBackground, invalidateAndroidMessageWrite, readAndroidChatMessages, readAndroidChatList, writeAndroidStorageBatch, mutateAndroidChatMessages } from '@/uni_modules/uni-ai-x'
+// #endif
+// #ifdef APP-ANDROID || APP-HARMONY
+// 命名空间导入：避免 Rollup 对被条件编译屏蔽的具名导入做缺失导出校验。
+import * as uniAiWorkerRuntime from '@/uni_modules/uni-ai-x'
+// #endif
+
+// #ifdef APP-IOS
+let iosStorageQueue = Promise.resolve()
+
+function queueIosStorage<T>(operation: () => Promise<T>): Promise<T> {
+	const task = iosStorageQueue.then(operation)
+	iosStorageQueue = task.then(() => {}, () => {})
+	return task
+}
+
+function readIosStorage(key: string): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		uni.getStorage({
+			key,
+			success: result => resolve(result.data as string),
+			fail: error => {
+				if (error.errMsg.includes('data not found')) resolve('')
+				else reject(new Error(error.errMsg))
+			}
+		})
+	})
+}
+
+function writeIosStorage(key: string, data: string): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		uni.setStorage({ key, data, success: () => resolve(), fail: error => reject(new Error(error.errMsg)) })
+	})
+}
+
+function removeIosStorage(key: string): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		uni.removeStorage({ key, success: () => resolve(), fail: error => {
+			if (error.errMsg.includes('data not found')) resolve()
+			else reject(new Error(error.errMsg))
+		} })
+	})
+}
+
+function queueIosWrite(operation: () => Promise<void>, receive: (ok: boolean) => void) {
+	queueIosStorage(async () => {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				await operation()
+				return
+			} catch (error) {
+				if (attempt >= 2) throw error
+				await new Promise<void>((resolve) => { setTimeout(() => resolve(), 100 * (attempt + 1)) })
+			}
+		}
+	}).then(() => receive(true), () => receive(false))
+}
+
+async function readIosChatIds(chatId: string): Promise<string[]> {
+	const raw = await readIosStorage(STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + chatId + '-msgIds')
+	return raw.length == 0 ? [] as string[] : JSON.parse<string[]>(raw) ?? [] as string[]
+}
+
+function readAndroidChatList(receive: (result: UTSJSONObject[] | null) => void) {
+	queueIosStorage(async () => {
+		const raw = await readIosStorage(STORAGE_KEYS.CHAT_LIST)
+		return raw.length == 0 ? [] as UTSJSONObject[] : JSON.parse<UTSJSONObject[]>(raw) ?? [] as UTSJSONObject[]
+	}).then(result => receive(result), () => receive(null))
+}
+
+function readAndroidChatMessages(chatId: string, receive: (result: UTSJSONObject[] | null) => void) {
+	queueIosStorage(async () => {
+		const ids = await readIosChatIds(chatId)
+		const messages: UTSJSONObject[] = []
+		for (const id of ids) {
+			const raw = await readIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id)
+			if (raw.length == 0) continue
+			const message = JSON.parse<UTSJSONObject>(raw)
+			if (message == null) continue
+			const msg = migrateLegacyMessage(message as MsgItem)
+			msg.uniAiMdRevision = 0
+			if (msg.from_uid == 'uni-ai' && msg.body.length > 0) msg.rendered = true
+			messages.push(msg as UTSJSONObject)
+		}
+		messages.sort((a: UTSJSONObject, b: UTSJSONObject): number => (a['create_time'] as number) - (b['create_time'] as number))
+		return messages
+	}).then(result => receive(result), () => receive(null))
+}
+
+function writeAndroidStorageBatch(entries: UTSJSONObject[], receive: (ok: boolean) => void) {
+	queueIosWrite(async () => {
+		for (const entry of entries) await writeIosStorage(entry['key'] as string, JSON.stringify(entry['data']))
+	}, receive)
+}
+
+function mutateAndroidChatMessages(chatId: string, additions: UTSJSONObject[], removed: string[], deleteAll: boolean, receive: (ok: boolean) => void) {
+	queueIosWrite(async () => {
+		const indexKey = STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + chatId + '-msgIds'
+		const ids = await readIosChatIds(chatId)
+		const deletions = deleteAll ? ids : removed
+		for (const id of deletions) await removeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id)
+		if (deleteAll) {
+			await removeIosStorage(indexKey)
+			return
+		}
+		for (const message of additions) {
+			const id = message['_id'] as string
+			await writeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + id, JSON.stringify(message))
+			if (!ids.includes(id)) ids.push(id)
+		}
+		await writeIosStorage(indexKey, JSON.stringify(ids.filter((id: string): boolean => !removed.includes(id))))
+	}, receive)
+}
+// #endif
 
 // 存储键常量
 type T_STORAGE_KEYS = {
@@ -11,6 +126,27 @@ const STORAGE_KEYS: T_STORAGE_KEYS = {
 	CHAT_LIST: 'uni-ai-chatList',
 	CHAT_MSG_IDS_PREFIX: 'uni-ai-chat-',
 	MSG_CONTENT_PREFIX: 'uni-ai-msg-'
+}
+
+function migrateLegacyMessage(message: MsgItem): MsgItem {
+	if (message.search?.status == 'searching') message.search!.status = 'cancelled'
+	const hasMarkdownBlocks = message.markdownBlocks != null && message.markdownBlocks!.length > 0
+	if (!hasMarkdownBlocks && message.rendered == true && message.markdownHtml != null && message.markdownHtml!.length > 0) {
+		message.markdownHtml = ''
+	}
+	if (message.markdownHtml == null) message.markdownHtml = ''
+	if (message.markdownAst == null) message.markdownAst = ''
+	return message
+}
+
+function serializeMessage(message: MsgItem): string {
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	const stored: MsgItem = { ...message, markdownHtml: '', markdownAst: '', markdownBlocks: '', uniAiMdRevision: 0 }
+	return JSON.stringify(stored)
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	return JSON.stringify(message)
+	// #endif
 }
 
 // aiChat表结构 - 会话基本信息
@@ -26,13 +162,188 @@ export type AiChatMsgIds = {
 	msgIds: string[]
 }
 
+export type ChatMessageBatch = {
+	chatId: string
+	messages: MsgItem[]
+}
+
+const pendingWrites = new Map<string, MsgItem>()
+const removedMessages = new Set<string>()
+const removedChats = new Set<string>()
+let pendingChatList: AiChat[] | null = null
+let storageRevision = 0
+
+function invalidateKey(key: string) {
+	storageRevision++
+	// #ifdef APP-ANDROID
+	invalidateAndroidMessageWrite(key)
+	// #endif
+}
+
+function snapshotMessage(message: MsgItem): MsgItem {
+	const search = message.search
+	return {
+		_id: message._id, body: message.body, from_uid: message.from_uid,
+		toolConfirmation: message.toolConfirmation, toolResultText: message.toolResultText,
+		state: message.state, create_time: message.create_time, chat_id: message.chat_id,
+		rendered: message.rendered, thinkContent: message.thinkContent,
+		about_msg_id: message.about_msg_id, error_msg: message.error_msg,
+		img_url_list: message.img_url_list?.slice(),
+		file_list: message.file_list?.map((file) => ({ id: file.id, name: file.name, provider: file.provider })),
+		serverToolCalls: message.serverToolCalls,
+		markdownHtml: '', markdownAst: '', markdownBlocks: '', uniAiMdRevision: 0,
+		renderSnapshot: message.renderSnapshot,
+		stressSvgSource: message.stressSvgSource, stressSvgWidth: message.stressSvgWidth,
+		stressSvgHeight: message.stressSvgHeight,
+		search: search == null ? undefined : {
+			status: search.status, query: search.query, error: search.error,
+			sources: search.sources.map((source) => ({ id: source.id, title: source.title,
+				url: source.url, content: source.content, source: source.source, date: source.date, imageUrl: source.imageUrl }))
+		}
+	}
+}
+
 // 存储管理类
 export class StorageManager {
+	addMessageInBackground(message: MsgItem) {
+		// #ifdef APP-ANDROID || APP-IOS
+		storageRevision++
+		const snapshot = snapshotMessage(message)
+		removedMessages.delete(message._id)
+		removedChats.delete(message.chat_id)
+		pendingWrites.set(message._id, snapshot)
+		mutateAndroidChatMessages(message.chat_id, [snapshot as UTSJSONObject], [], false, (ok: boolean) => {
+			if (pendingWrites.get(message._id) != snapshot) return
+			if (ok) pendingWrites.delete(message._id)
+			else console.error('后台新增消息失败: ' + message._id)
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		this.addMessage(message)
+		// #endif
+	}
+
+	removeMessagesInBackground(chatId: string, ids: string[]) {
+		for (const id of ids) this.removeRenderAssets(id)
+		// #ifdef APP-ANDROID || APP-IOS
+		storageRevision++
+		const removed = ids.slice()
+		for (const id of removed) { pendingWrites.delete(id); removedMessages.add(id) }
+		mutateAndroidChatMessages(chatId, [], removed, false, (ok: boolean) => {
+			if (ok) for (const id of removed) removedMessages.delete(id)
+			else console.error('后台删除消息失败: ' + chatId)
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		this.removeMessages(chatId, ids)
+		// #endif
+	}
+
+	deleteChatInBackground(chatId: string) {
+		// #ifdef APP-ANDROID || APP-IOS
+		storageRevision++
+		removedChats.add(chatId)
+		const ids: string[] = []
+		pendingWrites.forEach((message: MsgItem, id: string) => { if (message.chat_id == chatId) ids.push(id) })
+		for (const id of ids) pendingWrites.delete(id)
+		mutateAndroidChatMessages(chatId, [], [], true, (ok: boolean) => {
+			if (ok) removedChats.delete(chatId)
+			else console.error('后台删除会话消息失败: ' + chatId)
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		this.deleteChat(chatId)
+		// #endif
+	}
+
+	async getChatListAsync(): Promise<AiChat[]> {
+		// #ifdef APP-ANDROID || APP-IOS
+		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatList(resolve) })
+		if (pendingChatList != null) return pendingChatList!.slice()
+		if (result == null) throw new Error('读取会话列表失败')
+		return result as AiChat[]
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		return this.getChatList()
+		// #endif
+	}
+
+	saveChatListInBackground(chats: AiChat[]) {
+		// #ifdef APP-ANDROID || APP-IOS
+		const snapshot = chats.map((chat: AiChat): AiChat => ({ id: chat.id, title: chat.title, update_time: chat.update_time }))
+		pendingChatList = snapshot
+		writeAndroidStorageBatch([{ key: STORAGE_KEYS.CHAT_LIST, data: snapshot } as UTSJSONObject], (ok: boolean) => {
+			if (pendingChatList != snapshot) return
+			if (ok) pendingChatList = null
+			else console.error('后台保存会话列表失败')
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		this.saveChatList(chats)
+		// #endif
+	}
+
+	async getChatMessagesAsync(chatId: string): Promise<MsgItem[]> {
+		// #ifdef APP-ANDROID || APP-IOS
+		const revision = storageRevision
+		const result = await new Promise<UTSJSONObject[] | null>((resolve) => { readAndroidChatMessages(chatId, resolve) })
+		if (revision != storageRevision) return await this.getChatMessagesAsync(chatId)
+		if (result == null) throw new Error('读取会话消息失败')
+		return (result as MsgItem[]).map((message: MsgItem): MsgItem => {
+			const pending = pendingWrites.get(message._id)
+			return pending == null ? message : snapshotMessage(pending)
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		return this.getChatMessages(chatId)
+		// #endif
+	}
+
+	updateStreamingMessage(message: MsgItem) {
+		if (removedMessages.has(message._id) || removedChats.has(message.chat_id)) return
+		// #ifdef APP-ANDROID || APP-IOS
+		storageRevision++
+		const snapshot = snapshotMessage(message)
+		pendingWrites.set(message._id, snapshot)
+		let retries = 0
+		const isCurrent = (): boolean => pendingWrites.get(message._id) == snapshot && !removedMessages.has(message._id) && !removedChats.has(message.chat_id)
+		const attempt = () => {
+			if (!isCurrent()) return
+			// #ifdef APP-IOS
+			queueIosWrite(async () => {
+				if (isCurrent()) await writeIosStorage(STORAGE_KEYS.MSG_CONTENT_PREFIX + message._id, serializeMessage(snapshot))
+			}, receive)
+			// #endif
+			// #ifdef APP-ANDROID
+			saveAndroidMessageInBackground(STORAGE_KEYS.MSG_CONTENT_PREFIX + message._id, snapshot as UTSJSONObject, receive)
+			// #endif
+		}
+		const receive = (ok: boolean) => {
+			if (!isCurrent()) return
+			if (ok) pendingWrites.delete(message._id)
+			else if (retries < 3) { retries++; setTimeout(attempt, 1000 * retries) }
+			else console.error('[render-snapshot] message save exhausted: ' + message._id)
+		}
+		attempt()
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		this.updateMessage(message)
+		// #endif
+	}
+
+	private invalidateMessageWrite(msgId: string) {
+		invalidateKey(STORAGE_KEYS.MSG_CONTENT_PREFIX + msgId)
+		pendingWrites.delete(msgId)
+	}
+	// 旧版消息渲染字段的惰性重写队列（鸿蒙/Android）
+	private pendingMigrateMsgIds = [] as string[]
+	private migrateTimer = 0
 	
 	/**
 	 * 获取会话列表
 	 */
 	getChatList(): AiChat[] {
+		if (pendingChatList != null) return pendingChatList!.slice()
 		try {
 			const result = uni.getStorageSync(STORAGE_KEYS.CHAT_LIST) as string
 			return result.length > 0 ? JSON.parse<AiChat[]>(result as string) as AiChat[] : []
@@ -46,6 +357,8 @@ export class StorageManager {
 	 * 保存会话列表
 	 */
 	saveChatList(chatList: AiChat[]): boolean {
+		invalidateKey(STORAGE_KEYS.CHAT_LIST)
+		pendingChatList = null
 		try {
 			uni.setStorageSync(STORAGE_KEYS.CHAT_LIST, JSON.stringify(chatList))
 			return true
@@ -75,6 +388,7 @@ export class StorageManager {
 		chatMsgIds.push(msgId)
 		try {
 			const key = `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${chatId}-msgIds`
+			invalidateKey(key)
 			uni.setStorageSync(key, JSON.stringify(chatMsgIds))
 			return true
 		} catch (error) {
@@ -87,10 +401,16 @@ export class StorageManager {
 	 * 获取单条消息内容
 	 */
 	getMessage(msgId: string): MsgItem | null {
+		if (removedMessages.has(msgId)) return null
+		const pending = pendingWrites.get(msgId)
+		if (pending != null) return snapshotMessage(pending)
 		try {
 			const key = `${STORAGE_KEYS.MSG_CONTENT_PREFIX}${msgId}`
 			const result = uni.getStorageSync(key) as string
-			return result.length > 0 ? JSON.parse<MsgItem>(result as string) as MsgItem : null
+			if (result.length == 0) return null
+			const msg = JSON.parse<MsgItem>(result as string) as MsgItem
+			if (removedChats.has(msg.chat_id)) return null
+			return migrateLegacyMessage(msg)
 		} catch (error) {
 			console.error(`获取消息 ${msgId} 失败:`, error)
 			return null
@@ -101,9 +421,12 @@ export class StorageManager {
 	 * 保存单条消息内容
 	 */
 	saveMessage(msgId: string, message: MsgItem): boolean {
+		removedMessages.delete(msgId)
+		removedChats.delete(message.chat_id)
+		this.invalidateMessageWrite(msgId)
 		try {
 			const key = `${STORAGE_KEYS.MSG_CONTENT_PREFIX}${msgId}`
-			uni.setStorageSync(key, JSON.stringify(message))
+			uni.setStorageSync(key, serializeMessage(message))
 			return true
 		} catch (error) {
 			console.error(`保存消息 ${msgId} 失败:`, error)
@@ -116,6 +439,103 @@ export class StorageManager {
 		this._addChatMsgIds(message.chat_id, message._id)
 		return this.saveMessage(message._id, message)
 	}
+
+	/**
+	 * 为压测数据准备完整会话快照，避免逐条更新消息 ID 列表。
+	 */
+	saveChatMessages(chatId: string, messages: MsgItem[]): boolean {
+		const msgIds = [] as string[]
+		for (let index = 0; index < messages.length; index++) {
+			const message = messages[index]
+			if (!this.saveMessage(message._id, message)) return false
+			msgIds.push(message._id)
+		}
+		try {
+			const key = `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${chatId}-msgIds`
+			invalidateKey(key)
+			uni.setStorageSync(key, JSON.stringify(msgIds))
+			return true
+		} catch (error) {
+			console.error(`保存会话 ${chatId} 消息ID列表失败:`, error)
+			return false
+		}
+	}
+
+	async saveChatMessagesAsync(chatId: string, messages: MsgItem[]): Promise<boolean> {
+		return await this.saveChatMessagesBatchAsync([{ chatId: chatId, messages: messages }])
+	}
+
+	/**
+	 * Save several independent chat snapshots in one bounded storage batch.
+	 * The stress-copy caller limits each batch so a large run does not enqueue
+	 * hundreds of native storage requests at once.
+	 */
+	async saveChatMessagesBatchAsync(batches: ChatMessageBatch[]): Promise<boolean> {
+		// #ifdef APP-ANDROID || APP-IOS
+		const entries: UTSJSONObject[] = []
+		for (const batch of batches) {
+			invalidateKey(STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + batch.chatId + '-msgIds')
+			const ids: string[] = []
+			for (const message of batch.messages) {
+				this.invalidateMessageWrite(message._id)
+				ids.push(message._id)
+				entries.push({ key: STORAGE_KEYS.MSG_CONTENT_PREFIX + message._id, data: snapshotMessage(message) } as UTSJSONObject)
+			}
+			entries.push({ key: STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + batch.chatId + '-msgIds', data: ids } as UTSJSONObject)
+		}
+		return await new Promise<boolean>((resolve) => { writeAndroidStorageBatch(entries, resolve) })
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS
+		const writes = [] as Promise<boolean>[]
+		for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+			const batch = batches[batchIndex]
+			const msgIds = [] as string[]
+			for (let messageIndex = 0; messageIndex < batch.messages.length; messageIndex++) {
+				const message = batch.messages[messageIndex]
+				this.invalidateMessageWrite(message._id)
+				msgIds.push(message._id)
+				const data = serializeMessage(message)
+				writes.push(new Promise<boolean>((resolve) => {
+					uni.setStorage({ key: `${STORAGE_KEYS.MSG_CONTENT_PREFIX}${message._id}`, data: data, success: () => resolve(true), fail: () => resolve(false) })
+				}))
+			}
+			const idsData = JSON.stringify(msgIds)
+			writes.push(new Promise<boolean>((resolve) => {
+				uni.setStorage({ key: `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${batch.chatId}-msgIds`, data: idsData, success: () => resolve(true), fail: () => resolve(false) })
+			}))
+		}
+		const results = await Promise.all(writes)
+		for (let index = 0; index < results.length; index++) if (!results[index]) return false
+		return true
+		// #endif
+	}
+
+	appendChatMessages(chatId: string, messages: MsgItem[]): boolean {
+		invalidateKey(STORAGE_KEYS.CHAT_MSG_IDS_PREFIX + chatId + '-msgIds')
+		const msgIds = this._getChatMsgIds(chatId)
+		for (let index = 0; index < messages.length; index++) {
+			const message = messages[index]
+			if (!this.saveMessage(message._id, message)) return false
+			msgIds.push(message._id)
+		}
+		try {
+			const key = `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${chatId}-msgIds`
+			uni.setStorageSync(key, JSON.stringify(msgIds))
+			return true
+		} catch (error) {
+			console.error(`追加会话 ${chatId} 消息ID列表失败:`, error)
+			return false
+		}
+	}
+	async appendChatMessagesAsync(chatId: string, messages: MsgItem[]): Promise<boolean> {
+		// #ifdef APP-IOS
+		const additions = messages.map((message: MsgItem): UTSJSONObject => snapshotMessage(message) as UTSJSONObject)
+		return await new Promise<boolean>((resolve) => { mutateAndroidChatMessages(chatId, additions, [], false, resolve) })
+		// #endif
+		// #ifndef APP-IOS
+		return this.appendChatMessages(chatId, messages)
+		// #endif
+	}
 	updateMessage(message: MsgItem): boolean {
 		return this.saveMessage(message._id, message)
 	}
@@ -125,12 +545,38 @@ export class StorageManager {
 	 * 删除单条消息
 	 */
 	deleteMessage(msgId: string): boolean {
+		removedMessages.add(msgId)
+		this.removeRenderAssets(msgId)
+		this.invalidateMessageWrite(msgId)
 		try {
 			const key = `${STORAGE_KEYS.MSG_CONTENT_PREFIX}${msgId}`
 			uni.removeStorageSync(key)
 			return true
 		} catch (error) {
 			console.error(`删除消息 ${msgId} 失败:`, error)
+			return false
+		}
+	}
+
+	/**
+	 * 删除会话中的多条消息，并同步消息ID列表
+	 */
+	removeMessages(chatId: string, msgIds: string[]): boolean {
+		try {
+			const storedIds = this._getChatMsgIds(chatId)
+			const remainedIds = [] as string[]
+			for (let i = 0; i < storedIds.length; i++) {
+				if (msgIds.indexOf(storedIds[i]) == -1) remainedIds.push(storedIds[i])
+			}
+			const key = `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${chatId}-msgIds`
+			invalidateKey(key)
+			uni.setStorageSync(key, JSON.stringify(remainedIds))
+			for (let i = 0; i < msgIds.length; i++) {
+				this.deleteMessage(msgIds[i])
+			}
+			return true
+		} catch (error) {
+			console.error(`删除会话 ${chatId} 消息失败:`, error)
 			return false
 		}
 	}
@@ -146,6 +592,18 @@ export class StorageManager {
 			const msgId = msgIds[i]
 			const msg = this.getMessage(msgId)
 			if (msg != null) {
+				// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+				// 原生渲染数据不落 storage：清掉历史遗留的 AST/HTML 字段（内存立即生效），
+				// 保留 body 即可在渲染时重建
+				msg.uniAiMdRevision = 0
+				if (msg.from_uid == 'uni-ai' && msg.body.length > 0) msg.rendered = true
+				if (msg.body.length > 0 && ((msg.markdownAst ?? '').length > 0 || (msg.markdownHtml ?? '').length > 0 || (msg.markdownBlocks ?? '').length > 0)) {
+					msg.markdownAst = ''
+					msg.markdownHtml = ''
+					msg.markdownBlocks = ''
+					this.queueLegacyRewrite(msgId)
+				}
+				// #endif
 				messages.push(msg)
 			}
 		}
@@ -153,11 +611,47 @@ export class StorageManager {
 		// 按创建时间排序
 		return messages.sort((a, b) => a.create_time - b.create_time)
 	}
+
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	/**
+	 * 把需要清理旧渲染字段的消息加入后台队列，分批重写。
+	 * 清掉旧字段可降低 preferences 整文件刷盘成本。
+	 */
+	private queueLegacyRewrite(msgId: string): void {
+		if (this.pendingMigrateMsgIds.indexOf(msgId) < 0) this.pendingMigrateMsgIds.push(msgId)
+		if (this.migrateTimer != 0) return
+		this.migrateTimer = setTimeout(() => {
+			this.migrateTimer = 0
+			this.runLegacyRewrite()
+		}, 200)
+	}
+
+	private runLegacyRewrite(): void {
+		const msgId = this.pendingMigrateMsgIds.shift()
+		if (msgId != null) {
+			const msg = this.getMessage(msgId)
+			if (msg != null && msg.body.length > 0) {
+				msg.markdownAst = ''
+				msg.markdownHtml = ''
+				msg.markdownBlocks = ''
+				this.saveMessage(msgId, msg)
+			}
+		}
+		if (this.pendingMigrateMsgIds.length > 0) {
+			this.migrateTimer = setTimeout(() => {
+				this.migrateTimer = 0
+				this.runLegacyRewrite()
+			}, 200)
+			return
+		}
+	}
+	// #endif
 		
 	/**
 	 * 删除整个会话及其所有消息
 	 */
 	deleteChat(chatId: string): boolean {
+		removedChats.add(chatId)
 		try {
 			// 获取会话的所有消息ID
 			const msgIds = this._getChatMsgIds(chatId)
@@ -170,6 +664,7 @@ export class StorageManager {
 			
 			// 删除消息ID列表
 			const key = `${STORAGE_KEYS.CHAT_MSG_IDS_PREFIX}${chatId}-msgIds`
+			invalidateKey(key)
 			uni.removeStorageSync(key)
 
 			// 删除会话
@@ -183,5 +678,11 @@ export class StorageManager {
 			console.error(`删除会话 ${chatId} 失败:`, error)
 			return false
 		}
+	}
+
+	private removeRenderAssets(msgId: string) {
+		// #ifdef APP-ANDROID || APP-HARMONY
+		uniAiWorkerRuntime.requestSnapshotWork({ action: 'delete', messageId: msgId } as UTSJSONObject, (_result: UTSJSONObject) => {})
+		// #endif
 	}
 }

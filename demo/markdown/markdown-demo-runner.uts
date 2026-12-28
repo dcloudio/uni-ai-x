@@ -1,0 +1,354 @@
+import type { AiWorkerMarkdownStartOptions } from '@/uni_modules/uni-ai-x/utssdk/runtime/interface.uts'
+import testMarkdownText from '@/demo/markdown/testMarkdownText.uts'
+import {
+	activeDemoMarkdownScenarioId,
+	beginDemoMarkdownRun,
+	finishDemoMarkdownRun,
+	FULL_MARKDOWN_SCENARIO_ID,
+	nextDemoMarkdownBlock,
+	reportDemoMarkdownSnapshot
+} from '@/demo/markdown/demo-chat.uts'
+import { RequestAiRunnerCallbacks } from '@/uni_modules/uni-ai-x/sdk/requestAiRunner.uts'
+import { uiTheme } from '@/uni_modules/uni-ai-x/sdk/index.uts'
+import { pluginBackgroundFor } from '@/uni_modules/uni-ai-x/sdk/plugin-theme.uts'
+// #ifdef APP-ANDROID || APP-IOS || WEB || MP-WEIXIN || APP-HARMONY
+import {
+	appendAiWorkerMarkdown,
+	cancelAiWorkerRequest,
+	completeAiWorkerMarkdown,
+	destroyAiWorkerRuntime,
+	readAiWorkerSnapshot,
+	setAiWorkerDataListener,
+	startAiWorkerMarkdown
+} from '@/uni_modules/uni-ai-x'
+// #endif
+// #ifdef APP-IOS
+import { startAiWorkerMarkdownByValues } from '@/uni_modules/uni-ai-x'
+// #endif
+// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+import { readAiWorkerState } from '@/uni_modules/uni-ai-x'
+import { resolveAiWorkerOps } from '@/uni_modules/uni-ai-x/sdk/worker-ops.uts'
+import { OP_RESET } from '@/uni_modules/uni-ai-md/utssdk/interface.uts'
+import { logBlockPayload } from '@/uni_modules/uni-ai-x/utssdk/worker/uni-ai-md-log.uts'
+// #endif
+
+const DEMO_RENDER_INTERVAL = 300
+const DEMO_STREAM_BATCH_SIZE = 10
+const INTERNAL_DEMO_STREAM_BATCH_SIZE = 10
+const INTERNAL_DEMO_STREAM_INTERVAL = 50
+const DEMO_STREAM_INTERVAL = 200
+// #ifdef APP-HARMONY
+const FULL_DEMO_STREAM_INTERVAL = 35
+const FULL_DEMO_STREAM_BATCH_SIZE = 25
+// #endif
+// #ifndef APP-HARMONY
+const FULL_DEMO_STREAM_INTERVAL = 50
+const FULL_DEMO_STREAM_DURATION = 3500
+// #endif
+const DEMO_BLOCK_INTERVAL = DEMO_RENDER_INTERVAL
+
+function readSnapshotString(snapshot: UTSJSONObject, key: string, defaultValue: string = ''): string {
+	const value = snapshot[key] as string | null
+	return value == null ? defaultValue : value as string
+}
+
+function readSnapshotNumber(snapshot: UTSJSONObject, key: string, defaultValue: number = 0): number {
+	const value = snapshot[key] as number | null
+	return value == null ? defaultValue : value as number
+}
+
+function readSnapshotBoolean(snapshot: UTSJSONObject, key: string, defaultValue: boolean = false): boolean {
+	const value = snapshot[key] as boolean | null
+	return value == null ? defaultValue : value as boolean
+}
+
+export default class MarkdownDemoRunner {
+	private callbacks: RequestAiRunnerCallbacks | null
+	private requestVersion: number = 0
+	private snapshotVersion: number = 0
+	private workerActive: boolean = false
+	private workerPollTimer: number = 0
+	private streamTimer: number = 0
+	private blockText: string = ''
+	private blockOffset: number = 0
+	private completedBlockCount: number = 0
+	private nextBlockAt: number = 0
+	private stopped: boolean = false
+	private throttled: boolean = false
+
+	constructor(callbacks: RequestAiRunnerCallbacks, throttled: boolean = false) {
+		this.callbacks = callbacks
+		this.throttled = throttled
+	}
+
+	start() {
+		if (!beginDemoMarkdownRun()) {
+			this.fail('请先选择 Markdown 测试类型')
+			return
+		}
+		// #ifdef APP-ANDROID || APP-IOS || WEB || MP-WEIXIN || APP-HARMONY
+		this.startWorker()
+		// #endif
+		// #ifndef APP-ANDROID
+		// #ifndef APP-IOS
+		// #ifndef WEB
+		// #ifndef MP-WEIXIN
+		// #ifndef APP-HARMONY
+		this.fail('当前平台未启用 Markdown HTML Worker')
+		// #endif
+		// #endif
+		// #endif
+		// #endif
+		// #endif
+	}
+
+	// #ifdef APP-ANDROID || APP-IOS || WEB || MP-WEIXIN || APP-HARMONY
+	private startWorker() {
+		this.requestVersion += 1
+		this.snapshotVersion = 0
+		this.workerActive = true
+		this.stopped = false
+		// #ifdef APP-IOS
+		startAiWorkerMarkdownByValues(this.requestVersion, DEMO_RENDER_INTERVAL, uiTheme.value == 'dark', pluginBackgroundFor(uiTheme.value))
+		// #endif
+		// #ifndef APP-IOS
+		const workerOptions: AiWorkerMarkdownStartOptions = {
+			requestVersion: this.requestVersion,
+			renderInterval: DEMO_RENDER_INTERVAL,
+			darkMode: uiTheme.value == 'dark',
+			background: pluginBackgroundFor(uiTheme.value)
+		}
+		startAiWorkerMarkdown(workerOptions)
+		// #endif
+		// #ifdef APP-IOS || MP-WEIXIN
+		this.workerPollTimer = setInterval(() => {
+			this.pollWorkerSnapshot()
+		}, 50)
+		// #endif
+		// #ifndef APP-IOS
+		// #ifndef MP-WEIXIN
+		setAiWorkerDataListener(() => {
+			this.pollWorkerSnapshot()
+		})
+		// #endif
+		// #endif
+		this.streamTimer = setInterval(() => {
+			this.emitDemoChunk()
+		}, activeDemoMarkdownScenarioId() == FULL_MARKDOWN_SCENARIO_ID
+			? (this.throttled ? INTERNAL_DEMO_STREAM_INTERVAL : FULL_DEMO_STREAM_INTERVAL)
+			: DEMO_STREAM_INTERVAL)
+	}
+
+	private emitDemoChunk() {
+		if (this.stopped || !this.workerActive || Date.now() < this.nextBlockAt) return
+		const scenarioId = activeDemoMarkdownScenarioId()
+		if (scenarioId.length == 0) {
+			this.fail('Markdown 测试类型已失效')
+			return
+		}
+		if (this.blockOffset >= this.blockText.length) {
+			if (scenarioId == FULL_MARKDOWN_SCENARIO_ID) {
+				if (this.completedBlockCount > 0) return
+				this.blockText = testMarkdownText
+			} else {
+				this.blockText = nextDemoMarkdownBlock()
+			}
+			this.blockOffset = 0
+		}
+		if (this.blockText.length == 0) {
+			this.fail('Markdown 测试内容为空')
+			return
+		}
+
+		// 鸿蒙完整示例采用真机实验验证的发送节奏；内部演示每 50 毫秒输出 10 字符。
+		const chunkSize = scenarioId == FULL_MARKDOWN_SCENARIO_ID && !this.throttled
+			// #ifdef APP-HARMONY
+			? FULL_DEMO_STREAM_BATCH_SIZE
+			// #endif
+			// #ifndef APP-HARMONY
+			? Math.ceil(this.blockText.length * FULL_DEMO_STREAM_INTERVAL / FULL_DEMO_STREAM_DURATION)
+			// #endif
+			: (scenarioId == FULL_MARKDOWN_SCENARIO_ID && this.throttled
+				? INTERNAL_DEMO_STREAM_BATCH_SIZE
+				: (scenarioId == 'math' ? this.blockText.length : DEMO_STREAM_BATCH_SIZE))
+		const endOffset = Math.min(this.blockOffset + chunkSize, this.blockText.length)
+		appendAiWorkerMarkdown(
+			this.requestVersion,
+			this.blockText.slice(this.blockOffset, endOffset),
+			''
+		)
+		this.blockOffset = endOffset
+		if (this.blockOffset < this.blockText.length) return
+
+		this.completedBlockCount += 1
+		if (scenarioId == FULL_MARKDOWN_SCENARIO_ID) {
+			if (this.streamTimer != 0) clearInterval(this.streamTimer)
+			this.streamTimer = 0
+			completeAiWorkerMarkdown(this.requestVersion)
+			return
+		}
+		this.nextBlockAt = Date.now() + (scenarioId == 'math' ? 500 : DEMO_BLOCK_INTERVAL)
+	}
+
+	private pollWorkerSnapshot() {
+		if (!this.workerActive || this.stopped) return
+		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		const ops = resolveAiWorkerOps()
+		for (let i = 0; i < ops.length; i++) {
+			const op = ops[i]
+			if (op.op != OP_RESET) {
+				logBlockPayload(op.kind, op.content, op.index, op.op, op.unchanged)
+			}
+		}
+		// 应用 ops 若抛异常，不能阻断后面的完成态轮询（上层 data listener 会吞掉异常，
+		// 一旦这里中断，complete 状态就永远收不到，示例会一直卡在“生成中”）。
+		if (ops.length > 0) {
+			try {
+				this.callbacks?.onMarkdownAstDelta?.(ops)
+			} catch (error) {
+				console.error('[uni-ai-x][demo] apply ops failed:', error)
+			}
+		}
+		this.pollUniAiMdState()
+		return
+		// #endif
+		// #ifndef APP-HARMONY
+		// #ifndef APP-ANDROID
+		// #ifndef APP-IOS
+		const snapshotJson = readAiWorkerSnapshot()
+		if (snapshotJson.length == 0) return
+		let snapshot: UTSJSONObject
+		try {
+			snapshot = JSON.parse<UTSJSONObject>(snapshotJson) as UTSJSONObject
+		} catch (_error) {
+			this.fail('Worker 返回数据解析失败')
+			return
+		}
+		if (readSnapshotNumber(snapshot, 'requestVersion') != this.requestVersion) return
+		const phase = readSnapshotString(snapshot, 'phase')
+		const nextSnapshotVersion = readSnapshotNumber(snapshot, 'snapshotVersion')
+		if (phase != 'error' && nextSnapshotVersion <= this.snapshotVersion) return
+		if (nextSnapshotVersion > this.snapshotVersion) this.snapshotVersion = nextSnapshotVersion
+		if (phase == 'error') {
+			this.fail(readSnapshotString(snapshot, 'errMsg', 'Worker 请求失败'))
+			return
+		}
+		if (phase != 'snapshot' && phase != 'complete') return
+
+		const msgBody = readSnapshotString(snapshot, 'msgBody')
+		const thinkContent = readSnapshotString(snapshot, 'thinkContent')
+		const scenarioId = activeDemoMarkdownScenarioId()
+		const blockCount = scenarioId == FULL_MARKDOWN_SCENARIO_ID && msgBody.length > 0
+			? 1
+			: this.completedBlockCount
+		reportDemoMarkdownSnapshot(
+			msgBody.length,
+			blockCount,
+			readSnapshotNumber(snapshot, 'elapsed')
+		)
+		this.callbacks?.onMsgBody(msgBody)
+		this.callbacks?.onThinkContent(thinkContent)
+		if (readSnapshotString(snapshot, 'renderMode') != 'html') {
+			this.fail('Worker 必须返回 Markdown HTML')
+			return
+		}
+		const isDone = phase == 'complete' || readSnapshotBoolean(snapshot, 'isDone')
+		this.callbacks?.onMarkdownHtml(readSnapshotString(snapshot, 'html'))
+		this.callbacks?.onMarkdownBlocks(readSnapshotString(snapshot, 'blocks', '[]'))
+		if (!isDone) return
+
+		this.stopWorkerRuntime(false)
+		finishDemoMarkdownRun()
+		this.callbacks?.onState('completed')
+		this.callbacks?.onRendered(true)
+		// #endif
+		// #endif
+		// #endif
+	}
+
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	private pollUniAiMdState() {
+		const state = readAiWorkerState()
+		if (state == null) return
+		if (readSnapshotNumber(state, 'requestVersion') != this.requestVersion) return
+		const phase = readSnapshotString(state, 'phase')
+		const nextSnapshotVersion = readSnapshotNumber(state, 'snapshotVersion')
+		if (phase != 'error' && nextSnapshotVersion <= this.snapshotVersion) return
+		if (nextSnapshotVersion > this.snapshotVersion) this.snapshotVersion = nextSnapshotVersion
+		if (phase == 'error') {
+			this.fail(readSnapshotString(state, 'errMsg', 'Worker 请求失败'))
+			return
+		}
+		if (phase != 'snapshot' && phase != 'complete') return
+		const msgBody = readSnapshotString(state, 'msgBody')
+		const thinkContent = readSnapshotString(state, 'thinkContent')
+		const scenarioId = activeDemoMarkdownScenarioId()
+		const blockCount = scenarioId == FULL_MARKDOWN_SCENARIO_ID && msgBody.length > 0
+			? 1
+			: this.completedBlockCount
+		reportDemoMarkdownSnapshot(
+			msgBody.length,
+			blockCount,
+			readSnapshotNumber(state, 'elapsed')
+		)
+		try {
+			this.callbacks?.onMsgBody(msgBody)
+			this.callbacks?.onThinkContent(thinkContent)
+		} catch (error) {
+			console.error('[uni-ai-x][demo] apply state failed:', error)
+		}
+		if (phase != 'complete') return
+
+		this.stopWorkerRuntime(false)
+		finishDemoMarkdownRun()
+		try {
+			this.callbacks?.onState('completed')
+		} catch (error) {
+			console.error('[uni-ai-x][demo] onState(completed) failed:', error)
+		}
+		try {
+			this.callbacks?.onRendered(true)
+		} catch (error) {
+			console.error('[uni-ai-x][demo] onRendered failed:', error)
+		}
+	}
+	// #endif
+	// #endif
+
+	private fail(message: string) {
+		this.stopWorkerRuntime(true)
+		finishDemoMarkdownRun()
+		this.callbacks?.onErrorMsg(message)
+		this.callbacks?.onState('stop')
+	}
+
+	private stopWorkerRuntime(cancelRequest: boolean) {
+		if (this.streamTimer != 0) clearInterval(this.streamTimer)
+		if (this.workerPollTimer != 0) clearInterval(this.workerPollTimer)
+		this.streamTimer = 0
+		this.workerPollTimer = 0
+		// #ifndef APP-IOS
+		// #ifndef MP-WEIXIN
+		setAiWorkerDataListener(null)
+		// #endif
+		// #endif
+		// #ifdef APP-ANDROID || APP-IOS || WEB || MP-WEIXIN || APP-HARMONY
+		if (cancelRequest && this.workerActive) cancelAiWorkerRequest(this.requestVersion)
+		destroyAiWorkerRuntime()
+		// #endif
+		this.workerActive = false
+	}
+
+	dispose(notifyStopped: boolean = false) {
+		if (this.stopped) return
+		this.stopped = true
+		finishDemoMarkdownRun()
+		this.stopWorkerRuntime(true)
+		if (notifyStopped) this.callbacks?.onState('stop')
+		this.callbacks = null
+	}
+
+	abortRequest() {
+		this.dispose(true)
+	}
+}

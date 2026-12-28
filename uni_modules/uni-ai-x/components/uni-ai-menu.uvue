@@ -1,44 +1,43 @@
 <template>
-	<view class="menu-box" :class="[`ui-theme-${uiTheme}`]">
-		<text class="menu-box-title">UNI-AI 助手</text>
+	<view class="menu-box uni-theme-root">
+		<text class="menu-box-title">{{tr('UNI-AI 助手', 'UNI-AI Assistant')}}</text>
 		<addChatBtn @click="closeMenu()" />
-		<text class="menu-box-nav">历史对话</text>
-		<scroll-view direction="horizontal" class="menu-box-chat-list">
-			<view v-for="chat in chatDatas" :key="chat.id" @click="setActiveChat(chat)" class="menu-box-chat-item" :class="chat.id == activeChatId ? 'menu-box-chat-item-active' : ''"
+		<text class="menu-box-nav">{{tr('历史对话', 'Chat history')}}</text>
+		<list-view direction="vertical" class="menu-box-chat-list" :lower-threshold="120" @scrolltolower="loadMoreChats">
+			<list-item v-for="chat in visibleChatDatas" :key="chat.id" @click="setActiveChat(chat)" class="menu-box-chat-item" :class="chat.id == pressedChatId ? 'menu-box-chat-item-pressed' : (chat.id == activeChatId ? 'menu-box-chat-item-active' : '')"
 				@longpress="longpress(chat)"
 			>
-				<text class="menu-box-chat-item-title" :class="chat.id == activeChatId ? 'menu-box-chat-item-title-active' : ''">{{chat.title}}</text>
+				<text class="menu-box-chat-item-title" :max-lines="1" :class="chat.id == activeChatId ? 'menu-box-chat-item-title-active' : ''">{{chat.title == '新对话' ? tr('新对话', 'New chat') : chat.title}}</text>
 				<view class="menu-box-more-box" @click.stop="longpress(chat)">
-					<uni-icons type="more-filled" size="14" :color="uiTheme == 'light' ? '#999' : '#ccc'"></uni-icons>
+					<uni-ai-icon name="ellipsis-outline" size="14" :color="uiTheme == 'light' ? '#999' : '#ccc'" />
 				</view>
-			</view>
-		</scroll-view>
+			</list-item>
+		</list-view>
 		<view class="menu-box-bottom">
-			<view class="menu-box-user-info" @click="toUCenter">
+			<view v-if="userCenterPage.length > 0" class="menu-box-user-info" @click="toUCenter">
 				<image class="menu-box-avatar" :src="currentUser.avatar_file?.url ?? '/uni_modules/uni-ai-x/static/default-avatar.png'"/>
-				<text v-if="currentUser._id != null" class="menu-box-name">{{currentUser.nickname ?? '未设置'}}</text>
-				<text v-else class="menu-box-to-login">未登录</text>
+				<text v-if="currentUser._id != null" class="menu-box-name">{{currentUser.nickname ?? tr('未设置', 'Not set')}}</text>
+				<text v-else class="menu-box-to-login">{{tr('未登录', 'Sign in')}}</text>
 			</view>
 			<view class="menu-box-btn-group" @click="toSetting">
-				<uni-icons class="menu-box-setting-icon" type="gear-filled" size="20" :color="uiTheme == 'light' ? '#666' : '#FFF'"></uni-icons>
+				<uni-ai-icon class="menu-box-setting-icon" name="settings-outline" size="20" :color="uiTheme == 'light' ? '#666' : '#FFF'" />
 			</view>
 		</view>
-		<uni-ai-x-setting class="menu-box-setting-container" ref="uniAiXSettingRef"></uni-ai-x-setting>
 	</view>
 </template>
 
 <script lang="uts" setup>
-	import {uniAi, ChatItem, Userinfo} from '@/uni_modules/uni-ai-x/sdk/'
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+	import {uniAi, ChatItem, Userinfo, uiTheme} from '@/uni_modules/uni-ai-x/sdk/'
 	import addChatBtn from '@/uni_modules/uni-ai-x/components/add-chat-btn.uvue'
 	import {userCenterPage} from '@/uni_modules/uni-ai-x/config.uts'
+	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
 	
+	const props = defineProps<{ showMenu: boolean }>()
 	const emit = defineEmits<{
 		'close-menu': []
+		'open-setting': []
 	}>()
-	
-	const uiTheme = computed<string>(() => {
-		return uniAi.setting.theme
-	})
 	
 	const currentUser = computed<Userinfo>(() => {
 		return uniAi.currentUser
@@ -47,20 +46,32 @@
 	const activeChatId = computed<string>(() => {
 		return uniAi.chat.activeId
 	})
+	const pressedChatId = ref<string>('')
+	let deleteDialogOpen = false
+	watch(() => props.showMenu, (show) => {
+		if (!show) pressedChatId.value = ''
+	})
+	const CHAT_PAGE_SIZE = 50
+	const visibleChatCount = ref<number>(CHAT_PAGE_SIZE)
 	
 	const chatDatas = computed<ChatItem[]>(() => {
 		// 按更新时间排序
-		return uniAi.chat.datas.sort((a, b) => b.update_time - a.update_time)
+		return uniAi.chat.datas.slice(0).sort((a, b) => b.update_time - a.update_time)
+	})
+
+	const visibleChatDatas = computed<ChatItem[]>(() => {
+		return chatDatas.value.slice(0, visibleChatCount.value)
 	})
 	
 	const toUCenter = () => {
+		if (userCenterPage.length == 0) return
 		uni.navigateTo({
 			url: userCenterPage,
 			fail: (err) => {
 				console.error('navigateTo', err, '跳转失败：1. 检查在uni_modules/uni-ai-x/config.uts中配置的用户中心路径 2. 此页面是否已在pages.json中注册')
 				uni.showModal({
-					title: '跳转失败',
-					content: '请检查在 uni_modules/uni-ai-x/config.uts 中配置的用户中心路径是否正确，并确认此页面是否已在pages.json中注册',
+					title: tr('跳转失败', 'Navigation failed'),
+					content: tr('请检查在 uni_modules/uni-ai-x/config.uts 中配置的用户中心路径是否正确，并确认此页面是否已在pages.json中注册', 'Check the user center path in config.uts and its registration in pages.json.'),
 					showCancel: false
 				})
 			}
@@ -68,49 +79,61 @@
 	}
 	
 	const closeMenu = () => {
+		pressedChatId.value = ''
 		emit('close-menu')
 	}
 	
 	const setActiveChat = (chat: ChatItem) => {
-		uniAi.chat.activeId = chat.id
+		if (deleteDialogOpen) return
+		uniAi.selectChat(chat.id)
 		closeMenu()
+	}
+
+	function loadMoreChats() {
+		if (visibleChatCount.value >= chatDatas.value.length) return
+		visibleChatCount.value = Math.min(visibleChatCount.value + CHAT_PAGE_SIZE, chatDatas.value.length)
 	}
 	
 	const longpress = (chat: ChatItem) => {
-		uni.showModal({
-			title: '删除对话',
-			content: '是否删除该对话？',
-			success: (res) => {
-				if (res.confirm) {
-					uniAi.deleteChat(chat.id)
-				}
+		if (deleteDialogOpen) return
+		const chatId = chat.id
+		deleteDialogOpen = true
+		pressedChatId.value = chatId
+		// 先更新列表项高亮，再打开确认弹窗。
+		nextTick(() => {
+			if (pressedChatId.value != chatId) {
+				deleteDialogOpen = false
+				return
 			}
+			uni.showModal({
+				title: tr('删除对话', 'Delete chat'),
+				content: tr('是否删除该对话？', 'Delete this chat?'),
+				success: (res) => {
+					if (res.confirm && uniAi.chat.datas.some((item) => item.id == chatId)) {
+						uniAi.deleteChat(chatId)
+					}
+				},
+				complete: () => {
+					pressedChatId.value = ''
+					deleteDialogOpen = false
+				}
+			})
 		})
 	}
 	
-	const uniAiXSettingRef = ref<ComponentPublicInstance | null>(null);
 	const toSetting = () => {
-		uniAiXSettingRef.value?.$callMethod('open')
+		emit('open-setting')
 	}
 </script>
 
 <style lang="scss">
 @import '@/uni_modules/uni-ai-x/static/css/variables.scss';
-.ui-theme-light {
-	--menu-bg: #f9fbff;
-	--menu-active-bg: #eef3ff;
-	--menu-border: #e6ecf5;
-}
-.ui-theme-dark {
-	--menu-bg: #2b2d31;
-	--menu-active-bg: #3a3d45;
-	--menu-border: #404040;
-}
-
 
 .menu-box {
-	width: 260px;
+	width: calc(50% - 44px);
 	height: 100%;
+	display: flex;
+	flex-direction: column;
 	background-color: var(--menu-bg);
 	border-right: 1px solid var(--menu-border);
 	padding-top: env(safe-area-inset-top);
@@ -136,6 +159,7 @@
 
 .menu-box-chat-list {
 	flex: 1;
+	min-height: 0;
 }
 
 .menu-box-chat-item {
@@ -166,6 +190,10 @@
 	background-color: var(--menu-active-bg);
 }
 
+.menu-box-chat-item-pressed {
+	background-color: var(--menu-pressed-bg);
+}
+
 .menu-box-chat-item-title-active {
 	color: var(--accent-primary);
 }
@@ -176,6 +204,8 @@
 	align-items: center;
 	padding: 10px;
 }
+
+.menu-box-btn-group { margin-left: auto; }
 
 .menu-box-user-info {
 	flex-direction: row;
@@ -199,14 +229,15 @@
 	color: var(--accent-primary);
 }
 
-.menu-box-setting-container {
-}
-
 .menu-box-setting-icon {
+	margin: 10px;
 }
 
 /* #ifdef H5 */
 @media screen and (min-device-width:960px){
+	.menu-box {
+		width: 260px;
+	}
 	.menu-box-chat-item {
 		cursor: pointer;
 		margin: 2px 10px;
@@ -222,4 +253,4 @@
 /* #endif */
 
 
-</style> 
+</style>

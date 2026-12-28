@@ -1,0 +1,561 @@
+import type { AiWorkerOp } from './interface.uts'
+import {
+	codeLanguage,
+	decodeHtmlText,
+	findOpenTag,
+	prepareMarkdownTable
+} from './markdown-html.uts'
+
+/**
+ * uni-ai-md HTML/DATA 流渲染条目。
+ *
+ * 适配器按块级操作维护渲染条目：连续普通 HTML 合并为一条（kind = 'html'），
+ * 闭合后的代码块 / 表格 / mermaid 内联 SVG 以及 DATA 信封分别产出专用条目；
+ * 未闭合块由解析器保留，适配器只发布已追加或提交的块。
+ */
+export type UniAiMdHtmlRenderBlock = {
+	kind: string
+	key: string
+	html: string
+	text: string
+	language: string
+	isComplete: boolean
+	columnWidths: number[]
+	rowTextWidths: number[][]
+	svgSource: string
+	svgWidth: number
+	svgHeight: number
+	blockIndex: number
+	codeCompleteLines?: number
+}
+
+type HtmlSpecialBlock = {
+	kind: string
+	start: number
+	end: number
+}
+
+type CodeParts = {
+	language: string
+	text: string
+	completeLines: number
+}
+
+type SvgSize = {
+	width: number
+	height: number
+}
+
+type UniAiMdDataEnvelope = {
+	type?: string
+	status?: string
+	source?: string
+	format?: string
+	svg?: string
+	svgSource?: string
+	svgWidth?: number
+	svgHeight?: number
+}
+
+const SVG_DATA_URI_PREFIX = 'data:image/svg+xml;base64,'
+
+function emptyNumbers(): number[] {
+	return [] as number[]
+}
+
+function emptyNumberRows(): number[][] {
+	return [] as number[][]
+}
+
+function isOpenTagPrefix(source: string, tag: string): boolean {
+	if (!source.startsWith('<' + tag)) return false
+	const next = source.length > tag.length + 1 ? source.charAt(tag.length + 1) : ''
+	return next.length == 0 || next == '>' || next == ' ' || next == '/' ||
+		next == '\t' || next == '\n' || next == '\r'
+}
+
+function topLevelTag(html: string): string {
+	const text = html.trim()
+	if (isOpenTagPrefix(text, 'pre')) return 'pre'
+	if (isOpenTagPrefix(text, 'table')) return 'table'
+	if (isOpenTagPrefix(text, 'svg')) return 'svg'
+	return ''
+}
+
+function findClosedSpecial(source: string, tag: string, kind: string, fromIndex: number): HtmlSpecialBlock | null {
+	const start = findOpenTag(source, tag, fromIndex)
+	if (start < 0) return null
+	const openEnd = source.indexOf('>', start)
+	if (openEnd < 0) return null
+	const closeTag = '</' + tag + '>'
+	const closeStart = source.indexOf(closeTag, openEnd + 1)
+	if (closeStart < 0) return null
+	return { kind: kind, start: start, end: closeStart + closeTag.length }
+}
+
+function earlierSpecial(current: HtmlSpecialBlock | null, candidate: HtmlSpecialBlock | null): HtmlSpecialBlock | null {
+	if (candidate == null) return current
+	if (current == null) return candidate
+	return candidate.start < current.start ? candidate : current
+}
+
+// 文本流容器：svg 落在这些未闭合容器内时属于行内图形（如公式），不能提取为独立块。
+const TEXT_CONTAINER_TAGS = ['p', 'div', 'li', 'ul', 'ol', 'blockquote', 'td', 'th', 'table',
+	'h1', 'h2', 'h3', 'h4', 'h5', 'h6']
+
+const TAG_NAME_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'
+
+function isTextContainerTag(name: string): boolean {
+	for (let i = 0; i < TEXT_CONTAINER_TAGS.length; i++) {
+		if (TEXT_CONTAINER_TAGS[i] == name) return true
+	}
+	return false
+}
+
+// 判断 svg 起点前是否存在未闭合的文本容器标签：片段内结构自洽（稳定块交付），
+// 顶层 mermaid svg 前只有完整闭合的块级标签，行内公式的 svg 则嵌在 <p> 等容器内。
+function isTopLevelSvgStart(source: string, svgStart: number): boolean {
+	let depth = 0
+	let cursor = 0
+	while (cursor < svgStart) {
+		const start = source.indexOf('<', cursor)
+		if (start < 0 || start >= svgStart) break
+		if (source.indexOf('<!--', start) == start) {
+			const commentEnd = source.indexOf('-->', start + 4)
+			cursor = commentEnd < 0 ? svgStart : commentEnd + 3
+			continue
+		}
+		let nameEnd = start + 1
+		const isClose = source.charAt(nameEnd) == '/'
+		if (isClose) nameEnd++
+		const nameStart = nameEnd
+		while (nameEnd < svgStart) {
+			if (TAG_NAME_CHARS.indexOf(source.charAt(nameEnd)) < 0) break
+			nameEnd++
+		}
+		const tagEnd = source.indexOf('>', start)
+		if (tagEnd < 0 || tagEnd >= svgStart) break
+		cursor = tagEnd + 1
+		const name = source.substring(nameStart, nameEnd).toLowerCase()
+		if (name.length == 0) continue
+		if (isClose) {
+			if (isTextContainerTag(name) && depth > 0) depth--
+			continue
+		}
+		if (source.charAt(tagEnd - 1) == '/') continue
+		if (isTextContainerTag(name)) depth++
+	}
+	return depth == 0
+}
+
+// 在片段内查找顶层 svg；容器内（行内公式）的 svg 跳过，继续向后找。
+function findTopLevelSvg(source: string, fromIndex: number): HtmlSpecialBlock | null {
+	let cursor = fromIndex
+	while (cursor < source.length) {
+		const svg = findClosedSpecial(source, 'svg', 'svg', cursor)
+		if (svg == null) return null
+		if (isTopLevelSvgStart(source, svg.start)) return svg
+		cursor = svg.end
+	}
+	return null
+}
+
+function findNextSpecial(source: string, fromIndex: number): HtmlSpecialBlock | null {
+	let block = null as HtmlSpecialBlock | null
+	block = earlierSpecial(block, findClosedSpecial(source, 'table', 'table', fromIndex))
+	block = earlierSpecial(block, findClosedSpecial(source, 'pre', 'code', fromIndex))
+	block = earlierSpecial(block, findTopLevelSvg(source, fromIndex))
+	return block
+}
+
+function extractCodeParts(html: string): CodeParts {
+	const preStart = findOpenTag(html, 'pre', 0)
+	let language = 'text'
+	let contentStart = -1
+	if (preStart >= 0) {
+		const preOpenEnd = html.indexOf('>', preStart)
+		if (preOpenEnd >= 0) {
+			contentStart = preOpenEnd + 1
+			const codeStart = findOpenTag(html, 'code', preOpenEnd + 1)
+			if (codeStart >= 0) {
+				const codeOpenEnd = html.indexOf('>', codeStart)
+				if (codeOpenEnd >= 0) {
+					language = codeLanguage(html.slice(codeStart, codeOpenEnd + 1))
+					contentStart = codeOpenEnd + 1
+				}
+			}
+		}
+	}
+	if (contentStart < 0) return { language: language, text: '', completeLines: 0 }
+	let body = html.slice(contentStart)
+	const codeEnd = body.indexOf('</code>')
+	if (codeEnd >= 0) body = body.slice(0, codeEnd)
+	const preEnd = body.indexOf('</pre>')
+	if (preEnd >= 0) body = body.slice(0, preEnd)
+	const decoded = decodeHtmlText(body).replace(/\r\n/g, '\n')
+	return { language: language, text: decoded.replace(/\n$/, ''), completeLines: decoded.split('\n').length - 1 }
+}
+
+function readSvgAttribute(tag: string, name: string): number {
+	const key = name + '="'
+	const start = tag.indexOf(key)
+	if (start < 0) return 0
+	const valueStart = start + key.length
+	const end = tag.indexOf('"', valueStart)
+	if (end < 0) return 0
+	let raw = tag.slice(valueStart, end)
+	const pxIndex = raw.indexOf('px')
+	if (pxIndex >= 0) raw = raw.slice(0, pxIndex)
+	const value = parseFloat(raw)
+	return isNaN(value) ? 0 : value
+}
+
+function readSvgSize(svg: string): SvgSize {
+	const gt = svg.indexOf('>')
+	const tag = gt >= 0 ? svg.slice(0, gt) : svg
+	return {
+		width: readSvgAttribute(tag, 'width'),
+		height: readSvgAttribute(tag, 'height')
+	}
+}
+
+// 把 uni-ai-md 输出的明文 SVG 原样转成图片源，内容不做改写；
+// 解码器兼容性由 uni-ai-md 生成阶段保证（Mobile SVG Profile）
+function svgToImageSource(svg: string): string {
+	const bytes = new TextEncoder().encode(svg)
+	const base64 = uni.arrayBufferToBase64(bytes.buffer as ArrayBuffer)
+	return SVG_DATA_URI_PREFIX + base64
+}
+
+function parseEnvelope(payload: string): UniAiMdDataEnvelope | null {
+	try {
+		return JSON.parse<UniAiMdDataEnvelope>(payload) as UniAiMdDataEnvelope
+	} catch (_error) {
+		return null
+	}
+}
+
+// #ifdef APP-IOS
+// The request Worker prepares native SVGs before handing the batch to the page.
+export function prepareIosSvgOp(kind: string, content: string, op: number): UTSJSONObject {
+	const original = { kind: kind, content: content } as UTSJSONObject
+	if (op != 1 && op != 3) return original
+	try {
+		const svgHtml = kind == 'html' ? content.trim() : ''
+		const standalone = isOpenTagPrefix(svgHtml, 'svg') &&
+			svgHtml.endsWith('</svg>') && svgHtml.indexOf('</svg>') == svgHtml.length - 6
+		const envelope = kind == 'data' ? parseEnvelope(content) : null
+		const svg = standalone ? svgHtml : (envelope?.svg ?? '')
+		if (svg.length == 0 || (!standalone && envelope?.type != 'math' && envelope?.type != 'mermaid')) return original
+		const size = readSvgSize(svg)
+		const payload = JSON.stringify({
+			type: standalone ? 'image' : envelope?.type,
+			status: envelope?.status, source: envelope?.source,
+			svgSource: svgToImageSource(svg), svgWidth: size.width, svgHeight: size.height
+		} as UTSJSONObject)
+		if (payload == null) return original
+		return { kind: standalone ? 'ios-svg-html' : kind, content: payload! } as UTSJSONObject
+	} catch (_error) {
+		return original
+	}
+}
+// #endif
+
+export class UniAiMdHtmlStreamAdapter {
+	private mergeHtml: boolean
+	constructor(mergeHtml: boolean = true) { this.mergeHtml = mergeHtml }
+	private entries: UniAiMdHtmlRenderBlock[] = []
+	private committedHtmlIndex: number = -1
+	private provisionalHtmlIndex: number = -1
+	private provisionalEntryCount: number = 0
+	private provisionalLastHtml: string = ''
+
+	applyOps(ops: AiWorkerOp[]): boolean {
+		let applied = false
+		for (let index = 0; index < ops.length; index++) {
+			const op = ops[index]
+			if (op.kind == 'source') continue
+			if (op.op == 4) {
+				this.reset()
+				applied = true
+				continue
+			}
+			// 尾部可能被重新解析为另一种元素，等解析器提交后再发布。
+			if (op.op != 1 && op.op != 3) continue
+			const preparedSvg = op.kind == 'ios-svg-html' ? parseEnvelope(op.content) : null
+			const isHtml = op.kind == 'html' || preparedSvg != null
+			if (isHtml) {
+				if (op.index <= this.committedHtmlIndex || (this.provisionalHtmlIndex >= 0 && op.index < this.provisionalHtmlIndex)) continue
+				if (this.provisionalHtmlIndex >= 0) {
+					if (op.index == this.provisionalHtmlIndex) this.discardProvisionalHtml()
+					else {
+						this.committedHtmlIndex = this.provisionalHtmlIndex
+						this.provisionalHtmlIndex = -1
+						}
+				}
+			}
+			if (op.kind == 'data') {
+				this.appendData(op.content, op.index)
+			} else if (preparedSvg != null) {
+				if (op.op == 1) this.rememberProvisionalHtml(op.index)
+				const image = this.newEntry('image')
+				image.svgSource = preparedSvg.svgSource ?? ''
+				image.svgWidth = preparedSvg.svgWidth ?? 0
+				image.svgHeight = preparedSvg.svgHeight ?? 0
+				image.blockIndex = op.op == 1 ? -1 : op.index
+				this.entries.push(image)
+				if (op.op == 3) this.committedHtmlIndex = op.index
+			} else if (op.op == 1) {
+				if (isHtml) this.rememberProvisionalHtml(op.index)
+				this.appendHtml(op.content)
+			} else {
+				this.commitHtml(op.content, op.index)
+				if (isHtml) this.committedHtmlIndex = op.index
+			}
+			applied = true
+		}
+		return applied
+	}
+
+	getBlocks(): UniAiMdHtmlRenderBlock[] {
+		return this.entries.slice()
+	}
+
+	reset(): void {
+		this.entries = [] as UniAiMdHtmlRenderBlock[]
+		this.committedHtmlIndex = -1
+		this.provisionalHtmlIndex = -1
+		this.provisionalEntryCount = 0
+		this.provisionalLastHtml = ''
+	}
+
+	private rememberProvisionalHtml(index: number): void {
+		this.provisionalHtmlIndex = index
+		// #ifdef APP-IOS
+		this.provisionalEntryCount = Number(this.entries.length)
+		// #endif
+		// #ifndef APP-IOS
+		this.provisionalEntryCount = this.entries.length
+		// #endif
+		this.provisionalLastHtml = this.entries.length > 0 ? this.entries[this.entries.length - 1].html : ''
+	}
+
+	private discardProvisionalHtml(): void {
+		this.entries = this.entries.slice(0, this.provisionalEntryCount)
+		if (this.entries.length > 0) this.entries[this.entries.length - 1].html = this.provisionalLastHtml
+		this.provisionalHtmlIndex = -1
+	}
+
+	private newEntry(kind: string, key: string = ''): UniAiMdHtmlRenderBlock {
+		return {
+			kind: kind,
+			key: key.length > 0 ? key : 'uni-ai-md-e' + this.entries.length.toString(),
+			html: '',
+			text: '',
+			language: '',
+			isComplete: true,
+			columnWidths: emptyNumbers(),
+			rowTextWidths: emptyNumberRows(),
+			svgSource: '',
+			svgWidth: 0,
+			svgHeight: 0,
+			blockIndex: -1
+		}
+	}
+
+	private appendHtml(content: string): void {
+		let cursor = 0
+		while (cursor < content.length) {
+			const special = findNextSpecial(content, cursor)
+			if (special == null) {
+				this.appendHtmlSegment(content.slice(cursor), -1)
+				break
+			}
+			if (special.start > cursor) this.appendHtmlSegment(content.slice(cursor, special.start), -1)
+			this.pushSpecialBlock(special.kind, content.slice(special.start, special.end), -1)
+			cursor = special.end
+		}
+	}
+
+	private appendHtmlSegment(html: string, index: number): void {
+		if (html.length == 0) return
+		const last = this.entries.length > 0 ? this.entries[this.entries.length - 1] : null
+		if (this.mergeHtml && last != null && last!.kind == 'html') {
+			last!.html += html
+			return
+		}
+		const entry = this.newEntry('html')
+		entry.html = html
+		entry.blockIndex = index
+		this.entries.push(entry)
+	}
+
+	private pushSpecialBlock(kind: string, html: string, index: number): void {
+		if (kind == 'code') {
+			const parts = extractCodeParts(html)
+			const entry = this.newEntry(parts.language == 'mermaid' ? 'mermaid' : 'code')
+			entry.text = parts.text
+			entry.language = parts.language
+			entry.blockIndex = index
+			this.entries.push(entry)
+			return
+		}
+		if (kind == 'table') {
+			// #ifdef APP-ANDROID
+			const prepared = prepareMarkdownTable(html, Number.from(this.entries.length))
+			// #endif
+			// #ifndef APP-ANDROID
+			const prepared = prepareMarkdownTable(html, Number(this.entries.length))
+			// #endif
+			const entry = this.newEntry('table')
+			entry.html = prepared.html
+			entry.columnWidths = prepared.columnWidths
+			entry.rowTextWidths = prepared.rowTextWidths
+			entry.blockIndex = index
+			this.entries.push(entry)
+			return
+		}
+		if (kind == 'svg') {
+			this.pushSvgBlock(html, index)
+		}
+	}
+
+	private pushSvgBlock(html: string, index: number): void {
+		const size = readSvgSize(html)
+		const entry = this.newEntry('image')
+		entry.svgSource = svgToImageSource(html)
+		entry.svgWidth = size.width
+		entry.svgHeight = size.height
+		entry.blockIndex = index
+		this.entries.push(entry)
+	}
+
+	private commitHtml(content: string, index: number): void {
+		const tag = topLevelTag(content)
+		if (tag == 'pre') {
+			const parts = extractCodeParts(content)
+			const entry = this.newEntry(parts.language == 'mermaid' ? 'mermaid' : 'code')
+			entry.text = parts.text
+			entry.language = parts.language
+			entry.blockIndex = index
+			this.entries.push(entry)
+		} else if (tag == 'table') {
+			// #ifdef APP-ANDROID
+			const prepared = prepareMarkdownTable(content, Number.from(this.entries.length))
+			// #endif
+			// #ifndef APP-ANDROID
+			const prepared = prepareMarkdownTable(content, Number(this.entries.length))
+			// #endif
+			const entry = this.newEntry('table')
+			entry.html = prepared.html
+			entry.columnWidths = prepared.columnWidths
+			entry.rowTextWidths = prepared.rowTextWidths
+			entry.blockIndex = index
+			this.entries.push(entry)
+		} else if (tag == 'svg') {
+			this.pushSvgBlock(content, index)
+		} else {
+			this.appendHtmlSegment(content, index)
+		}
+	}
+
+	private appendData(content: string, index: number): void {
+		const envelope = parseEnvelope(content)
+		if (envelope != null && envelope.type == 'mermaid') {
+			const svgEntryIndex = this.findSvgEntryIndex(index)
+			if (svgEntryIndex >= 0) {
+				const previousKey: string = this.entries[svgEntryIndex].key
+				this.entries[svgEntryIndex] = this.buildDataEntry(envelope, index, previousKey)
+				return
+			}
+		}
+		// 同一块可能分两次提交（先 partial 后 complete）：更新既有条目而不是追加
+		const existingIndex = this.findDataEntryIndex(index)
+		if (existingIndex >= 0) {
+			const previousKey: string = this.entries[existingIndex].key
+			this.entries[existingIndex] = this.buildDataEntry(envelope, index, previousKey)
+			return
+		}
+		this.entries.push(this.buildDataEntry(envelope, index, ''))
+	}
+
+	private findDataEntryIndex(index: number): number {
+		// #ifdef APP-ANDROID
+		const entryCount = Number.from(this.entries.length)
+		// #endif
+		// #ifndef APP-ANDROID
+		const entryCount = Number(this.entries.length)
+		// #endif
+		for (let i = entryCount - 1; i >= 0; i--) {
+			const entry = this.entries[i]
+			if (entry.blockIndex != index) continue
+			if (entry.kind == 'math' || entry.kind == 'mermaid' || entry.kind == 'render-error') return i
+		}
+		return -1
+	}
+
+	// mermaid 主载荷与伴随 DATA 同块：优先按块序号匹配 svg 条目；
+	// 合并组交付时序号不可知，退化为最近一个未被认领的 svg 条目
+	private findSvgEntryIndex(index: number): number {
+		let fallback = -1
+		// #ifdef APP-ANDROID
+		const entryCount = Number.from(this.entries.length)
+		// #endif
+		// #ifndef APP-ANDROID
+		const entryCount = Number(this.entries.length)
+		// #endif
+		for (let i = entryCount - 1; i >= 0; i--) {
+			const entry = this.entries[i]
+			if (entry.kind != 'image') continue
+			if (entry.blockIndex == index) return i
+			if (fallback < 0) fallback = i
+		}
+		return fallback
+	}
+
+	private buildDataEntry(envelope: UniAiMdDataEnvelope | null,
+		index: number, key: string): UniAiMdHtmlRenderBlock {
+		if (envelope != null && envelope.type == 'math') {
+			const entry = this.newEntry('math', key)
+			entry.text = envelope.source ?? ''
+			const svg = envelope.svg ?? ''
+			const preparedSource = envelope.svgSource ?? ''
+			if (preparedSource.length > 0) {
+				entry.svgSource = preparedSource
+				entry.svgWidth = envelope.svgWidth ?? 0
+				entry.svgHeight = envelope.svgHeight ?? 0
+			} else if (svg.length > 0) {
+				// 信封的 svg 是明文 SVG（与 HTML 通道内联 svg 同源），转 data URI 并解析根尺寸
+				entry.svgSource = svgToImageSource(svg)
+				const size = readSvgSize(svg)
+				entry.svgWidth = size.width
+				entry.svgHeight = size.height
+			}
+			entry.isComplete = envelope.status == 'complete' && entry.svgSource.length > 0
+			entry.blockIndex = index
+			return entry
+		}
+		if (envelope != null && envelope.type == 'mermaid') {
+			const entry = this.newEntry('mermaid', key)
+			entry.text = envelope.source ?? ''
+			entry.language = 'mermaid'
+			const svg = envelope.svg ?? ''
+			const preparedSource = envelope.svgSource ?? ''
+			if (preparedSource.length > 0) {
+				entry.svgSource = preparedSource
+				entry.svgWidth = envelope.svgWidth ?? 0
+				entry.svgHeight = envelope.svgHeight ?? 0
+			} else if (svg.length > 0) {
+				entry.svgSource = svgToImageSource(svg)
+				const size = readSvgSize(svg)
+				entry.svgWidth = size.width
+				entry.svgHeight = size.height
+			}
+			entry.blockIndex = index
+			return entry
+		}
+		const entry = this.newEntry('render-error', key)
+		entry.blockIndex = index
+		return entry
+	}
+}

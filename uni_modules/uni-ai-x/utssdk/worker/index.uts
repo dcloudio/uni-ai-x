@@ -1,0 +1,19 @@
+export * from './sse.uts'
+export * from './interface.uts'
+export * from './stream-request.uts'
+export * from './markdown-preprocessor.uts' // Includes iOS-safe trailing-newline scanning.
+export * from './markdown-html.uts'
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+// 渲染快照持久化只在 Android / HarmonyOS 启用；iOS 历史消息由 Worker 从原文重建。
+export { RenderSnapshot, RENDER_SNAPSHOT_VERSION, RENDER_ASSET_PREFIX, renderContentKey, validRenderSnapshot } from './render-snapshot.uts'
+export * from './uni-ai-md-html.uts'
+export * from './snapshot-files.uts'
+// #endif
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+export * from './native-presentation.uts'
+export * from './code-presentation.uts'
+export * from './code-highlight.uts'
+export * from './table-presentation.uts'
+export { markdownFootnotes, linkMarkdownFootnotes, linkSearchCitations } from './presentation-links.uts'
+export { prepareMathSourceLayout } from './math-layout.uts'
+// #endif

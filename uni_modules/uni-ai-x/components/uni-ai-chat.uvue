@@ -1,293 +1,1479 @@
 <template>
-	<view class="chat-box" :class="[`ui-theme-${uiTheme}`]">
-		<view class="chat-box-nav-bar">
-			<uni-ai-icon @click="changeMenu" code="e622" color="var(--text-primary)" size="20"></uni-ai-icon>
-			<text class="chat-box-chat-title">{{chatTitle}}</text>
-			<!-- #ifndef MP-WEIXIN -->
-			<addChat></addChat>
-			<!-- #endif -->
-			<!-- #ifdef MP-WEIXIN -->
-			<view></view>
-			<!-- #endif -->
-		</view>
+	<view class="chat-box uni-theme-root">
+		<uni-ai-chat-nav @change-menu="changeMenu" />
 		<view class="chat-box-chat" :class="showMenu ? 'chat-box-chat-showMenu' : ''" ref="chat">
-			<view class="chat-box-scroll-view-box">
-				<scroll-view direction="vertical" class="chat-box-msg-list" :scroll-into-view="scrollIntoView" id="msg-list"
-					:scroll-with-animation="scrollWithAnimation" @scroll="onScroll" @touchstart="setTouchState(true)" @touchend="setTouchState(false)"
-				>
-					<template v-for="item in msgList" :key="item._id">
-						<uni-ai-x-msg v-if="item.from_uid == 'uni-ai'" :msg="item" @longpress="onlongTapMsg(item)" @changeThinkContent="changeThinkContent" :id="'msg-item-' + item._id"></uni-ai-x-msg>
-						<view class="chat-box-user-msg" v-else>
-							<text class="chat-box-user-msg-text" @longpress="onlongTapMsg(item)">{{item.body}}</text>
-							<view class="chat-box-img-group" v-if="item.img_url_list != null">
-								<image class="chat-box-img" v-for="(img, index) in item.img_url_list" @click="previewImage(item.img_url_list!, index)" :key="index" :src="img" mode="aspectFill"></image>
-							</view>
+			<view id="chat-scroll-box" class="chat-box-scroll-view-box">
+				<view class="chat-box-welcome-msg-box" v-if="msgList.length == 0" flatten>
+					<image class="chat-box-welcome-logo" src="@/uni_modules/uni-ai-x/static/uni-chat-logo.png" flatten/>
+					<text class="chat-box-welcome-title" flatten>{{tr('嗨！我是 UNI-AI', 'Hi, I am UNI-AI')}}</text>
+					<text class="chat-box-welcome-text" flatten>{{tr('问答、编程、翻译与创作。', 'Ask, code, translate, create.')}}</text>
+					<view class="chat-box-welcome-actions">
+						<view class="chat-box-welcome-demo-btn" @click="runMarkdownDemo()">
+							<uni-ai-icon class="chat-box-welcome-demo-icon" name="checklist-outline" size="20" color="var(--accent-primary)" />
+							<text class="chat-box-welcome-demo-btn-text">{{tr('体验完整Markdown示例', 'Explore the Markdown demo')}}</text>
+							<uni-ai-icon name="chevron-right-outline" size="16" color="var(--text-tertiary)" />
 						</view>
-					</template>
-					<view class="chat-box-welcome-msg-box" v-if="msgList.length == 0">
-						<image class="chat-box-welcome-logo" src="@/uni_modules/uni-ai-x/static/uni-chat-logo.png"/>
-						<text class="chat-box-welcome-title">嗨！我是 UNI-AI</text>
-						<text class="chat-box-welcome-text">我可以帮你回答问题、写代码、翻译、写诗等。</text>
+						<template v-if="showToolExamples">
+							<view v-for="item in welcomePrompts" :key="item.label" class="chat-box-welcome-demo-btn" @click="sendWelcomePrompt(item.prompt)">
+								<uni-ai-icon class="chat-box-welcome-demo-icon" :name="item.icon" size="20" color="var(--accent-primary)" />
+								<text class="chat-box-welcome-demo-btn-text">{{ item.label }}</text>
+								<uni-ai-icon name="chevron-right-outline" size="16" color="var(--text-tertiary)" />
+							</view>
+						</template>
+
 					</view>
-					<view style="height: 35px;" id="last-msg-a" v-if="bottomAnchorId == 'last-msg-a'"></view>
-					<view style="height: 35px;" id="last-msg-b" v-else></view>
-				</scroll-view>
-				<add-chat-btn :style="{visibility: scrollInBottom && state != 'processing' ? 'visible' : 'hidden', position: 'absolute', bottom: '5px', left: '50%', transform: 'translateX(-50%)'}"/>
-				<view :style="{visibility: showScrollToBottom ? 'visible' : 'hidden'}" class="chat-box-scroll-to-bottom" @click="scrollToLastMsg(true)">
-					<uni-icons type="down" size="15" color="var(--text-secondary)"></uni-icons>
+				</view>
+				<list-view v-if="msgList.length > 0" :key="chatActiveId" direction="vertical" class="chat-box-msg-list" :scroll-top="scrollTop" id="msg-list"
+					<!-- #ifdef APP-HARMONY -->
+					ref="followList"
+					<!-- #endif -->
+					:initial-scroll-bottom="state != 'processing'" :style="{ opacity: initialPositioning ? 0 : 1 }"
+					:scroll-with-animation="scrollWithAnimation" @scroll="onScroll" @scrollend="setIsInScrollBottom" @touchstart="cancelBottomScroll" @touchend="setIsInScrollBottom"
+				>
+					<list-item v-for="renderItem in renderItemList" :key="renderItem.key" :id="renderItem.id" @longpress="onlongTapMsg(renderItem.msg)" :type="renderItem.itemType">
+						<uni-ai-x-msg v-if="renderItem.isAi" :msg="renderItem.msg" :parts="renderItem.parts" :toolbar="renderItem.toolbar ?? false"
+							:is-first="renderItem.isFirst" @changeThinkContent="changeThinkContent" @source="openSource" @restore="restoreMessage"></uni-ai-x-msg>
+						<uni-ai-user-msg v-else :msg="renderItem.msg" />
+					</list-item>
+					<list-item id="msg-list-bottom"><view :style="{height: bottomSpacerHeight + 'px', flexShrink: 0}" /></list-item>
+				</list-view>
+				<!-- #ifdef APP-HARMONY -->
+				<loading v-if="showPendingLoading && pendingSpinnerVisible" class="chat-box-pending-loading" :style="pendingSpinnerStyle" :paused="false" />
+				<!-- #endif -->
+
+				<view v-if="msgList.length > 0 && (scrollHasOverflow || state == 'processing')" class="chat-box-scroll-to-bottom" :style="{bottom: '10px'}" @click="onScrollButtonClick">
+					<uni-ai-icon :name="scrollHasOverflow && scrollInBottom ? 'chevron-up-outline' : 'chevron-down-outline'" size="15" color="var(--text-secondary)" />
 				</view>
 			</view>
-			<view class="chat-box-bottom" @click="markQA">
-				<scroll-view class="chat-box-bottom-img-group" direction="horizontal" v-show="uniAi.imgList.length > 0">
-					<view class="chat-box-bottom-item" v-for="(img, index) in uniAi.imgList" :key="img.path">
-						<view class="chat-box-bottom-content">
-							<image class="chat-box-bottom-img" :src="img.path" mode="aspectFill"></image>
-							<view class="chat-box-bottom-info">
-								<text class="chat-box-bottom-name">{{img.name}}</text>
-								<text class="chat-box-bottom-uploadPercent" v-if="img.uploadPercent < 100">上传中：{{img.uploadPercent}}%</text>
-								<template v-else>
-									<text class="chat-box-bottom-type">{{img.type}}</text>
-									<text class="chat-box-bottom-size">{{img.size}}</text>
-								</template>
-							</view>
-						</view>
-						<view class="chat-box-close-btn">
-							<uni-icons type="closeempty" size="8" color="#FFF" @click="removeImg(index)"></uni-icons>
-						</view>
-					</view>
-				</scroll-view>
-				<textarea class="chat-box-chat-input" v-model="chatInputContent" placeholder="给 uni-ai-x 发送消息"
-					:adjust-position="false" @keyboardheightchange="onKeyboardheightchange" placeholder-class="chat-box-chat-input-placeholder"
-					@focus="scrollToLastMsg(true)" :auto-height="true" :disabled="isDemo"
-				></textarea>
-				<input-tool-bar @scrollToLastMsg="scrollToLastMsg(true)" @click.stop />
-				<view class="chat-box-keyboard-cover" :style="{height: keyboardHeight + 'px'}"></view>
-			</view>
-			<text class="chat-box-tip">内容由ai生成，仅供参考</text>
+			<!-- 发测包禁用压测面板，保留欢迎页 Markdown 示例。 -->
+			<!-- <uni-ai-chat-extension-input v-if="hasInputExtension" /> -->
+			<uni-ai-chat-input @scroll-to-last-msg="onComposerScrollRequest" />
+			<text v-if="showComposerTip" class="chat-box-tip" flatten>{{tr('内容由ai生成，仅供参考', 'AI generated content may be inaccurate')}}</text>
 		</view>
-		<view class="chat-box-mask" v-if="translateX != -260" @click="closeMenu" :style="{
-			opacity: (translateX + 260) / 260,
-			backgroundColor: `rgba(0,0,0,${0.3 * (translateX + 260) / 260})`
-		}"></view>
+		<view v-if="pendingCalendarMessage != null" class="calendar-confirmation-overlay" @click.stop="blockCalendarOverlay">
+			<view class="calendar-confirmation-modal uni-theme-root" @click.stop="blockCalendarOverlay">
+				<text class="calendar-confirmation-title" flatten>{{tr('创建日程提醒', 'Create calendar reminder')}}</text>
+				<text class="calendar-confirmation-detail" flatten>{{pendingCalendarMessage!.toolConfirmation!.title}}</text>
+				<text class="calendar-confirmation-detail" flatten>{{pendingCalendarMessage!.toolConfirmation!.startAt}} · {{pendingCalendarMessage!.toolConfirmation!.durationMinutes}} {{tr('分钟', 'minutes')}}</text>
+				<text class="calendar-confirmation-detail" flatten>{{tr('提前', 'Remind')}} {{pendingCalendarMessage!.toolConfirmation!.alarmMinutesBefore}} {{tr('分钟提醒', 'minutes before')}}</text>
+				<view class="calendar-confirmation-actions">
+					<button class="calendar-confirmation-button calendar-confirmation-cancel" @click="resolveCalendar(false)">{{tr('取消', 'Cancel')}}</button>
+					<button class="calendar-confirmation-button calendar-confirmation-open" @click="resolveCalendar(true)">{{tr('同意', 'Allow')}}</button>
+				</view>
+			</view>
+		</view>
 	</view>
 </template>
 
 <script lang="uts" setup>
-	import {uniAi, MsgItem, uiTheme, testMarkdownText, isCustomProvider} from '@/uni_modules/uni-ai-x/sdk/'
-	import addChat from '@/uni_modules/uni-ai-x/components/add-chat.uvue'
-	import addChatBtn from '@/uni_modules/uni-ai-x/components/add-chat-btn.uvue'
-	import inputToolBar from '@/uni_modules/uni-ai-x/components/input-tool-bar.uvue'
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+	import type { ComputedRef } from 'vue'
+	import {uniAi, MsgItem, uiTheme, calendarConfirmationRevision} from '@/uni_modules/uni-ai-x/sdk/'
+	import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
+	import { llmModelMap, mcpServers } from '@/uni_modules/uni-ai-x/config.uts'
+	import { MessageDisplayState, readMessageDisplay } from '@/uni_modules/uni-ai-x/sdk/message-display.uts'
+	// #ifdef APP-HARMONY
+	import { hasChangedCommittedBlocks } from '@/uni_modules/uni-ai-x/sdk/message-display.uts'
+	import { clearUserMessageLayouts, forgetUserMessageLayout } from '@/uni_modules/uni-ai-x/sdk/user-message-layout.uts'
+	import { prepareMathViewLayout, prepareImageViewStyle } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
+	// #endif
+	import { hasMessageRenderTasks } from '@/uni_modules/uni-ai-x/sdk/message-render-tasks.uts'
+	import type { MathViewLayout } from '@/uni_modules/uni-ai-x/sdk/image-layout.uts'
+	import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
+	import type { MessageSearch } from '@/uni_modules/uni-ai-x/types.uts'
+	import { MarkdownTextRenderBlock } from '@/uni_modules/uni-ai-x/sdk/markdown-text.uts'
+	import { readMessagePresentation, readMessageLayoutRevision } from '@/uni_modules/uni-ai-x/sdk/message-presentation.uts'
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	import {
+		uniAiMdStreamApplyRebuild,
+		uniAiMdStreamGetRevision,
+		uniAiMdStreamGetBlocks,
+		uniAiMdStreamIsSettled
+	} from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
+	// #ifndef APP-HARMONY
+	import { uniAiMdPresentationRevision } from '@/uni_modules/uni-ai-x/sdk/uni-ai-md-stream-store.uts'
+	// #endif
+	import { setAiWorkerRebuildListener } from '@/uni_modules/uni-ai-x'
+	import type { AiWorkerRebuildResult } from '@/uni_modules/uni-ai-x'
+	import { parseAiWorkerOps } from '@/uni_modules/uni-ai-x/sdk/worker-ops.uts'
+	// #endif
+	// #ifdef APP-IOS
+	import { takeAiWorkerRebuildResultsJson } from '@/uni_modules/uni-ai-x'
+	// #endif
+	import uniAiChatNav from '@/uni_modules/uni-ai-x/components/uni-ai-chat-nav.uvue'
+	import uniAiChatInput from '@/uni_modules/uni-ai-x/components/uni-ai-chat-input/uni-ai-chat-input.uvue'
+	// import uniAiChatExtensionInput from '@/uni_modules/uni-ai-x/components/uni-ai-chat-extension-input/uni-ai-chat-extension-input.uvue'
+	import uniAiUserMsg from '@/uni_modules/uni-ai-x/components/uni-ai-user-msg.uvue'
+	// import { getChatInputExtension } from '@/uni_modules/uni-ai-x/sdk/chat-extension.uts'
+	import utils from '@/uni_modules/uni-ai-x/sdk/utils.uts'
+	import { runFullMarkdownDemo } from '@/demo/markdown/run-full-markdown.uts'
+	function openSource(messageId: string, id: number) {
+		emit('source', messageId, id)
+	}
 	
 	type UniAiChatProps = {
 		showMenu?: boolean
-		translateX?: number
 	}
 	
 	const props = withDefaults(defineProps<UniAiChatProps>(), {
-		showMenu: false,
-		translateX: -260
+		showMenu: false
 	})
 	
 	const emit = defineEmits<{
 		'change-menu': []
 		'close-menu': []
+		'source': [messageId: string, id: number]
 	}>()
 	
-	const keyboardHeight = ref<number>(0)
-	const scrollIntoView = ref<string>('')
-	const bottomAnchorId = ref<string>('last-msg-a')
-	const scrollInBottom = ref<boolean>(true)
-	const showScrollToBottom = ref<boolean>(false)
+	const scrollTop = ref<number>(0)
 	const scrollWithAnimation = ref<boolean>(false)
-	const scrollTouch = ref<boolean>(false)
+	let currentScrollTop = 0
+	const scrollInBottom = ref<boolean>(true)
+	const scrollHasOverflow = ref<boolean>(false)
 	const scrolling = ref<boolean>(false)
-	let autoToLastMsg = false
+	// #ifdef MP-WEIXIN
+	const chatInstance = getCurrentInstance()!.proxy!
+	// #endif
 	let scrollingT = 0
-	let scrollBottomCheckTimer = 0
-	let showScrollToBottomTimer = 0
-	let mouseScroll = false
-	let needSetLockAutoToLastMsg = true
+	let lastScrollAt = 0
+	// #ifdef APP-HARMONY
+	const followList = ref<UniListViewElement | null>(null)
+	let observedFollowList: UniListViewElement | null = null
+	let followViewportHeight = 0
+	let followViewportObserver: UniResizeObserver | null = null
+	function disconnectFollowViewportObserver() {
+		followViewportObserver?.disconnect()
+		followViewportObserver = null
+		observedFollowList = null
+		followViewportHeight = 0
+	}
+	watch(followList, (list: UniListViewElement | null) => {
+		disconnectFollowViewportObserver()
+		if (list == null) return
+		observedFollowList = list
+		followViewportHeight = list.getBoundingClientRect().height
+		followViewportObserver = new UniResizeObserver((entries: UniResizeObserverEntry[]) => {
+			if (observedFollowList != list || entries.length == 0) return
+			followViewportHeight = entries[0].contentRect.height
+		})
+		followViewportObserver!.observe(list)
+	}, { flush: 'post' })
+	function readFollowViewport(list: UniElement): number {
+		if (observedFollowList == list && followViewportHeight > 0) return followViewportHeight
+		const height = list.getBoundingClientRect().height
+		if (observedFollowList == list && height > 0) followViewportHeight = height
+		return height
+	}
+	// #endif
+	let scrollBottomCheckQueued = false
+	const hasInputExtension = false // 发测包不启用压测输入扩展
+    let showComposerTip = true
+    // #ifdef WEB || APP-ANDROID
+    showComposerTip = hasInputExtension
+    // #endif
+    const bottomSpacerHeight = computed<number>(() => {
+        // The composer owns its height in normal flow. Only message spacing belongs in the list.
+        // #ifdef WEB || APP-ANDROID
+        if (!hasInputExtension) return 16
+        // #endif
+        return 35
+    })
+
 	
 	const state = computed<string>(() => {
 		return uniAi.currentChat?.state ?? 'none'
 	})
-	
+
 	const msgList = computed<MsgItem[]>(() => {
 		return uniAi.currentChat?.msgList ?? []
 	})
-	
-	const chatInputContent = ref<string>(uniAi.currentChat?.inputContent ?? '')
-	
-	watch(chatInputContent, (newValue: string) => {
-		if (uniAi.currentChat != null) {
-			uniAi.currentChat!.inputContent = newValue
+	const pendingCalendarMessage = computed<MsgItem | null>(() => {
+		calendarConfirmationRevision.value
+		for (let index = msgList.value.length - 1; index >= 0; index--) {
+			const msg = msgList.value[index]
+			if (msg.toolConfirmation?.state == 'pending') return msg
 		}
+		return null
 	})
-	
-	watch((): string | null => {
-		return uniAi.currentChat?.inputContent ?? null
-	}, (newValue: string | null) => {
-		if (newValue != null) {
-			chatInputContent.value = newValue
+	function resolveCalendar(confirmed: boolean) {
+		const msg = pendingCalendarMessage.value
+		if (msg != null) uniAi.resolveToolConfirmation(msg._id, confirmed)
+	}
+	function blockCalendarOverlay() {}
+
+	type MarkdownBlockCache = {
+		theme: string
+		uniAiMdRevision: number
+		complete: boolean
+		rebuildVersion: number
+		blocks: MarkdownTextRenderBlock[]
+	}
+	const markdownBlockCache = new Map<string, MarkdownBlockCache>()
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	const themeRebuilds = new Set<string>()
+	// #endif
+
+	// Worker 重建完成后递增版本号，驱动渲染缓存失效与列表重算
+	const rebuildVersion = ref<number>(0)
+
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	// Worker 重建完成回调：应用 ops 后驱动重算（页面环境无法调用 uni-ai-md，重建统一在 Worker 执行）
+	const onRebuildResult = (result: AiWorkerRebuildResult) => {
+		if (uniAiMdStreamApplyRebuild(result.msgId, parseAiWorkerOps(result.opsJson))) {
+			rebuildVersion.value += 1
 		}
+	}
+	// #endif
+	// #ifdef APP-IOS
+	let rebuildPollTimer = 0
+	const pollRebuildResults = () => {
+		const json = takeAiWorkerRebuildResultsJson()
+		if (json.length == 0) return
+		let results: AiWorkerRebuildResult[]
+		try {
+			results = JSON.parse<AiWorkerRebuildResult[]>(json) as AiWorkerRebuildResult[]
+		} catch (error) {
+			console.error('[uni-ai-x][rebuild] 解析重建结果失败', error)
+			return
+		}
+		for (let i = 0; i < results.length; i++) {
+			try {
+				onRebuildResult(results[i])
+			} catch (error) {
+				console.error('[uni-ai-x][rebuild] 应用重建结果失败', error)
+			}
+		}
+	}
+	// #endif
+
+	type ChatRenderItem = {
+		key: string
+		id: string
+		itemType: number
+		msg: MsgItem
+		parts: AiMsgRenderPart[]
+		toolbar?: boolean
+		isAi: boolean
+		isFirst: boolean
+		imageLayoutContext?: string
+	}
+
+	type AiMsgRenderPart = {
+		key: string
+		kind: string
+		block?: MarkdownTextRenderBlock
+		mathViewLayout?: MathViewLayout
+		imageViewStyle?: string
+		text?: string
+		search?: MessageSearch | null
+		ready?: boolean
+	}
+
+	type MessageRowCache = {
+		msg: MsgItem
+		structure: string
+		search: MessageSearch | null
+		lateSearch: MessageSearch | null
+		blocks: MarkdownTextRenderBlock[]
+		rows: ChatRenderItem[]
+		blockRowStart?: number
+	}
+	const messageRowCache = new Map<string, MessageRowCache>()
+	const displayStates = new Map<string, MessageDisplayState>()
+	const rowCache = new Map<string, ChatRenderItem>()
+	const noBlocks = [] as MarkdownTextRenderBlock[]
+
+	const RENDER_ITEM_TYPE_USER = 1
+	const RENDER_ITEM_TYPE_AI_TABLE = 11
+	const RENDER_ITEM_TYPE_AI_CODE = 13
+	const RENDER_ITEM_TYPE_AI_MERMAID = 20
+	const RENDER_ITEM_TYPE_AI_NORMAL = 21
+	const RENDER_ITEM_TYPE_AI_SVG = 22
+	const RENDER_ITEM_TYPE_AI_TEXT = 24
+	const RENDER_ITEM_TYPE_AI_RULE = 25
+	const RENDER_ITEM_TYPE_AI_MATH = 26
+	const RENDER_ITEM_TYPE_AI_THINK = 27
+	const RENDER_ITEM_TYPE_AI_PLAIN = 28
+	const RENDER_ITEM_TYPE_AI_ERROR = 29
+	const RENDER_ITEM_TYPE_AI_EMPTY = 30
+	const RENDER_ITEM_TYPE_AI_TOOLBAR = 31
+	const RENDER_ITEM_TYPE_AI_SEARCH = 32
+	const RENDER_ITEM_TYPE_AI_SOURCES = 33
+	// #ifdef APP-HARMONY
+	const RENDER_ITEM_TYPE_AI_HTML = 34
+	const RENDER_ITEM_TYPE_AI_IMAGE = 35
+	const RENDER_ITEM_TYPE_AI_GENERATION_STATUS = 36
+	// #endif
+	const RENDER_ITEM_FIRST_OFFSET = 100
+
+	function getMarkdownBlocks(msg: MsgItem): MarkdownTextRenderBlock[] {
+		// #ifndef APP-HARMONY || APP-ANDROID || APP-IOS
+		return readMessagePresentation(msg._id)
+		// #endif
+		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		// #ifndef APP-HARMONY
+		uniAiMdPresentationRevision.value
+		// #endif
+		const revision = msg.uniAiMdRevision ?? 0
+			const version = uniAiMdStreamGetRevision(msg._id)
+		const theme = uiTheme.value
+		const cached = markdownBlockCache.get(msg._id)
+		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		if (cached != null && cached.theme != theme) themeRebuilds.add(msg._id)
+		if (cached != null && themeRebuilds.has(msg._id) && cached.rebuildVersion != version) {
+			displayStates.delete(msg._id)
+			if (uniAiMdStreamIsSettled(msg._id)) themeRebuilds.delete(msg._id)
+		}
+		// #endif
+		if (cached != null && cached.theme == theme &&
+			cached.uniAiMdRevision == revision && cached.complete == msg.rendered && cached.rebuildVersion == version) return cached.blocks
+		const blocks = uniAiMdStreamGetBlocks(msg._id)
+		markdownBlockCache.set(msg._id, {
+			theme: theme, uniAiMdRevision: revision,
+			complete: msg.rendered, rebuildVersion: version, blocks: blocks
+		} as MarkdownBlockCache)
+		return blocks
+		// #endif
+	}
+
+    function restoreMessage(messageId: string) {
+        const msg = msgList.value.find((item: MsgItem): boolean => item._id == messageId)
+        if (msg != null) uniAi.prepareMessagePresentation(msg)
+    }
+
+	function markdownBlockItemType(block: MarkdownTextRenderBlock): number {
+		if (block.kind == 'table') return RENDER_ITEM_TYPE_AI_TABLE
+		// 代码块身份和消息直连引用负责处理复用切换，闭合状态不再改变 type，
+		// 避免每个流式代码块完成时触发原生 list-item 重建。
+		if (block.kind == 'mermaid') return RENDER_ITEM_TYPE_AI_MERMAID
+		if (block.kind == 'code') return RENDER_ITEM_TYPE_AI_CODE
+		// #ifdef APP-HARMONY
+		if (block.kind == 'html') return RENDER_ITEM_TYPE_AI_HTML
+		if (block.kind == 'image') return RENDER_ITEM_TYPE_AI_IMAGE
+		if (block.kind == 'math') return RENDER_ITEM_TYPE_AI_MATH
+		if (block.kind == 'hr') return RENDER_ITEM_TYPE_AI_RULE
+		if (block.kind == 'math-fallback' || block.kind == 'mermaid-fallback') return RENDER_ITEM_TYPE_AI_GENERATION_STATUS
+		if (block.kind == 'render-error') return RENDER_ITEM_TYPE_AI_ERROR
+		return RENDER_ITEM_TYPE_AI_TEXT
+		// #endif
+		// #ifndef APP-HARMONY
+		return RENDER_ITEM_TYPE_AI_NORMAL
+		// #endif
+	}
+
+	function appendAiRenderItem(items: ChatRenderItem[], msg: MsgItem, itemType: number,
+		isFirst: boolean, suffix: string, parts: AiMsgRenderPart[]) {
+		const key = msg._id + '-' + (msg.answerAttempt ?? 0).toString() + '-' + suffix
+		const type = itemType + (isFirst ? RENDER_ITEM_FIRST_OFFSET : 0)
+		let imageLayoutContext = ''
+		// #ifdef APP-HARMONY
+		const block = parts.length == 1 ? parts[0].block : null
+		let layoutWidth = 0
+		let layoutTheme = ''
+		if (block != null && (block.kind == 'math' || block.kind == 'mermaid' || block.kind == 'image')) {
+			layoutWidth = mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
+			layoutTheme = uiTheme.value
+			imageLayoutContext = layoutTheme + ':' + layoutWidth.toString()
+		}
+		// #endif
+		const cached = rowCache.get(key)
+		if (cached != null && cached.msg == msg && cached.itemType == type && cached.parts.length == parts.length && (cached.imageLayoutContext ?? '') == imageLayoutContext) {
+			let unchanged = true
+			for (let i = 0; i < parts.length; i++) {
+				const previous = cached.parts[i]
+				const next = parts[i]
+				if (previous.key != next.key || previous.kind != next.kind || previous.block != next.block || previous.text != next.text || previous.search != next.search || previous.ready != next.ready) {
+					unchanged = false
+					break
+				}
+			}
+			if (unchanged) { items.push(cached); return }
+		}
+		// #ifdef APP-HARMONY
+		if (block != null && imageLayoutContext.length > 0) {
+			if (block.kind == 'math') parts[0].mathViewLayout = prepareMathViewLayout(block, layoutWidth, layoutTheme)
+			else parts[0].imageViewStyle = prepareImageViewStyle(block.kind, block.svgWidth ?? 0, block.svgHeight ?? 0, layoutWidth)
+		}
+		// #endif
+		const item: ChatRenderItem = {
+			key: key,
+			id: 'msg-item-' + msg._id + '-' + suffix,
+			itemType: type,
+			msg: msg,
+			parts: parts,
+			isAi: true,
+			isFirst: isFirst,
+			imageLayoutContext: imageLayoutContext
+		} as ChatRenderItem
+		rowCache.set(key, item)
+		items.push(item)
+	}
+
+	function aiRenderPart(kind: string, key: string, block?: MarkdownTextRenderBlock): AiMsgRenderPart {
+		return {
+			key: key,
+			kind: kind,
+			block: block
+		} as AiMsgRenderPart
+	}
+
+	function isSeparateListBlock(block: MarkdownTextRenderBlock): boolean {
+		// #ifdef APP-HARMONY
+		// Keep every prepared display block independently virtualized, including
+		// consecutive formulae, which otherwise create an unbounded native row.
+		return true
+		// #endif
+		// #ifndef APP-HARMONY
+		return block.kind == 'table' || block.kind == 'code' || block.kind == 'mermaid' ||
+			block.kind == 'html' || block.kind == 'image'
+		// #endif
+	}
+
+	function normalPartsItemType(parts: AiMsgRenderPart[]): number {
+		// Mixed paragraphs keep their grouping and spacing; do not create a pool per message.
+		if (parts.length != 1) return RENDER_ITEM_TYPE_AI_NORMAL
+		const part = parts[0]
+		if (part.block != null) {
+			if (part.block!.kind == 'hr') return RENDER_ITEM_TYPE_AI_RULE
+			if (part.block!.kind == 'math') return RENDER_ITEM_TYPE_AI_MATH
+			return RENDER_ITEM_TYPE_AI_TEXT
+		}
+		if (part.kind == 'think') return RENDER_ITEM_TYPE_AI_THINK
+		if (part.kind == 'render-error') return RENDER_ITEM_TYPE_AI_ERROR
+		if (part.kind == 'tool-status') return RENDER_ITEM_TYPE_AI_PLAIN
+		if (part.kind == 'error') return RENDER_ITEM_TYPE_AI_ERROR
+		if (part.kind == 'empty') {
+			// #ifdef APP-HARMONY
+			return RENDER_ITEM_TYPE_AI_NORMAL
+			// #endif
+			// #ifndef APP-HARMONY
+			return RENDER_ITEM_TYPE_AI_EMPTY
+			// #endif
+		}
+		return RENDER_ITEM_TYPE_AI_NORMAL
+	}
+
+	function buildMessageRows(msg: MsgItem): ChatRenderItem[] {
+		const items: ChatRenderItem[] = []
+			const emptyState = msg.from_uid == 'uni-ai' && uniAi.lastAiMsg?._id == msg._id ? state.value : ''
+			const hasBody = msg.body.trim().length > 0
+			const prepared = msg.from_uid == 'uni-ai' ? getMarkdownBlocks(msg) : noBlocks
+			let finished = emptyState != 'processing' && (msg.rendered || msg.error_msg != null)
+			// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+			if (msg.body.trim().length > 0 && !uniAiMdStreamIsSettled(msg._id)) finished = false
+			// #endif
+			if (hasMessageRenderTasks(msg._id)) finished = false
+			let displayState = displayStates.get(msg._id)
+			// #ifdef APP-HARMONY
+			if (displayState != null && hasChangedCommittedBlocks(displayState, prepared)) {
+				const wasStreaming = displayState.wasStreaming
+				displayState = new MessageDisplayState()
+				displayState.wasStreaming = wasStreaming
+				displayStates.set(msg._id, displayState)
+			}
+			// #endif
+			if (displayState == null) {
+				displayState = new MessageDisplayState()
+				displayStates.set(msg._id, displayState)
+			}
+			if (emptyState == 'processing') displayState.wasStreaming = true
+			const display = readMessageDisplay(displayState, msg, prepared, finished, uiTheme.value, mathWindowWidth.value, displayState.wasStreaming)
+			const blocks = display.blocks
+			const structure = msg.from_uid + ':' + (msg.answerAttempt ?? 0).toString() + ':' + (msg.error_msg != null).toString()
+				+ ':' + display.think + ':' + hasBody.toString()
+				+ ':' + display.toolStatus
+				+ ':' + (display.tailMessage.toolResultText ?? '') + ':' + (display.tailMessage.error_msg ?? '')
+				+ ':' + ((msg.stressSvgSource ?? '').length > 0).toString()
+				+ ':' + (msg.search?.status ?? '') + ':' + (msg.search?.sources.length ?? 0).toString() + ':' + msg.rendered.toString()
+				+ ':' + emptyState + ':' + display.complete.toString()
+				+ ':' + (display.search?.status ?? '') + ':' + (display.lateSearch?.status ?? '')
+				// #ifdef APP-HARMONY
+				+ ':' + uiTheme.value + ':' + mathWindowWidth.value.toString()
+				// #endif
+			const cached = messageRowCache.get(msg._id)
+			if (cached != null && cached.msg == msg && cached.blocks == blocks && cached.structure == structure && cached.search == display.search && cached.lateSearch == display.lateSearch) {
+				return cached.rows
+			}
+			const rowStart = items.length
+			if (msg.from_uid != 'uni-ai') {
+				items.push({
+					key: msg._id,
+					id: 'msg-item-' + msg._id,
+					itemType: RENDER_ITEM_TYPE_USER,
+					msg: msg,
+					parts: [] as AiMsgRenderPart[],
+					isAi: false,
+					isFirst: true
+				} as ChatRenderItem)
+				messageRowCache.set(msg._id, { msg: msg, structure: structure, search: display.search, lateSearch: display.lateSearch, blocks: blocks, rows: items.slice(rowStart) } as MessageRowCache)
+				return items
+			}
+
+			let hasAiSegment = false
+			let normalSegmentIndex = 0
+			let mermaidBlockIndex = 0
+			const normalParts = [] as AiMsgRenderPart[]
+			const appendNormalPart = (part: AiMsgRenderPart) => {
+				// #ifdef APP-HARMONY
+				const parts = [part] as AiMsgRenderPart[]
+				appendAiRenderItem(items, msg, normalPartsItemType(parts), !hasAiSegment, 'normal-' + part.key, parts)
+				hasAiSegment = true
+				// #endif
+				// #ifndef APP-HARMONY
+				normalParts.push(part)
+				// #endif
+			}
+			const flushNormalParts = () => {
+				if (normalParts.length == 0) return
+				const suffix = 'normal-' + normalSegmentIndex.toString()
+				appendAiRenderItem(items, msg, normalPartsItemType(normalParts), !hasAiSegment, suffix, normalParts.slice())
+				normalParts.length = 0
+				normalSegmentIndex += 1
+				hasAiSegment = true
+			}
+			const appendSeparateBlock = (block: MarkdownTextRenderBlock) => {
+				flushNormalParts()
+				let blockKey = block.key
+				// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+				if (block.kind == 'mermaid') {
+					blockKey = 'mermaid-' + mermaidBlockIndex.toString()
+					// #ifndef APP-ANDROID || APP-HARMONY
+					blockKey += block.isComplete ? '-c' : ''
+					// #endif
+					mermaidBlockIndex += 1
+				}
+				// #endif
+				appendAiRenderItem(items, msg, markdownBlockItemType(block), !hasAiSegment, blockKey,
+					[aiRenderPart(block.kind, blockKey, block)] as AiMsgRenderPart[])
+				hasAiSegment = true
+			}
+			if (display.search != null) {
+				const searchPart = aiRenderPart('search', 'search')
+				searchPart.search = display.search
+				appendAiRenderItem(items, msg, RENDER_ITEM_TYPE_AI_SEARCH, true, 'search', [searchPart])
+				hasAiSegment = true
+			}
+			const stressSvgSource = msg.stressSvgSource ?? ''
+			if (stressSvgSource.length > 0) {
+				appendAiRenderItem(items, msg, RENDER_ITEM_TYPE_AI_SVG, !hasAiSegment, 'stress-svg',
+					[aiRenderPart('stress-svg', 'stress-svg')] as AiMsgRenderPart[])
+				hasAiSegment = true
+			}
+			if (display.think.length > 0) {
+				const thought = aiRenderPart('think', 'think')
+				thought.text = display.think
+				appendNormalPart(thought)
+			}
+			const blockRowStart = items.length
+			if (blocks.length > 0) {
+				let firstNewBlock = 0
+				// #ifdef APP-HARMONY
+				// Each prepared block has exactly one row. Reuse the unchanged prefix
+				// without allocating new parts or reconstructing their keys and styles.
+				if (cached != null && cached.msg == msg && cached.structure == structure && cached.search == display.search && cached.lateSearch == display.lateSearch && cached.blockRowStart == blockRowStart) {
+					while (firstNewBlock < blocks.length && firstNewBlock < cached.blocks.length && cached.blocks[firstNewBlock] == blocks[firstNewBlock]) {
+						const oldRow = cached.rows[blockRowStart + firstNewBlock]
+						if (oldRow == null || oldRow.parts.length != 1 || oldRow.parts[0].block != blocks[firstNewBlock]) break
+						items.push(oldRow)
+						hasAiSegment = true
+						if (blocks[firstNewBlock].kind == 'mermaid') mermaidBlockIndex++
+						firstNewBlock++
+					}
+				}
+				// #endif
+				for (let blockIndex = firstNewBlock; blockIndex < blocks.length; blockIndex++) {
+					const block = blocks[blockIndex]
+					if (isSeparateListBlock(block)) {
+						appendSeparateBlock(block)
+					} else {
+						appendNormalPart(aiRenderPart(block.kind, block.key, block))
+					}
+				}
+			} else if (hasBody) {
+				if (msg.error_msg == null) {
+					const kind = finished ? 'render-error' : 'restoring'
+					appendNormalPart(aiRenderPart(kind, kind))
+				}
+			} else if (msg.error_msg == null && emptyState != '' && emptyState != 'completed' && stressSvgSource.length == 0 && (msg.thinkContent ?? '').length == 0 && (msg.toolStatus ?? '').length == 0 && (msg.toolResultText ?? '').length == 0 && msg.search?.status != 'searching') {
+				appendNormalPart(aiRenderPart('empty', 'empty'))
+			}
+			if (display.toolStatus.length > 0) appendNormalPart(aiRenderPart('tool-status', 'tool-status'))
+			if (display.complete) {
+				if ((display.tailMessage.toolResultText ?? '').length > 0) {
+					const result = aiRenderPart('tool-result', 'tool-result')
+					result.text = display.tailMessage.toolResultText ?? ''
+					appendNormalPart(result)
+				}
+				if (display.tailMessage.error_msg != null) {
+					const error = aiRenderPart('error', 'error')
+					error.text = display.tailMessage.error_msg ?? ''
+					appendNormalPart(error)
+				}
+			}
+			if (normalParts.length > 0) flushNormalParts()
+			if (display.complete && (display.tailMessage.search?.sources.length ?? 0) > 0) {
+				appendAiRenderItem(items, display.tailMessage, RENDER_ITEM_TYPE_AI_SOURCES, false, 'sources', [aiRenderPart('sources', 'sources')])
+			}
+			if (display.complete && display.lateSearch != null) {
+				const searchPart = aiRenderPart('search', 'late-search')
+				searchPart.search = display.lateSearch
+				appendAiRenderItem(items, msg, RENDER_ITEM_TYPE_AI_SEARCH, !hasAiSegment, 'late-search', [searchPart])
+				hasAiSegment = true
+			}
+			if (hasAiSegment) {
+				const toolbar = aiRenderPart('toolbar', 'toolbar')
+				toolbar.ready = display.complete
+				// #ifdef APP-IOS
+				// Copy and retry use the finished reply, independently of Markdown presentation.
+				toolbar.ready = display.complete || emptyState == 'completed' || emptyState == 'stop'
+				// #endif
+				// #ifdef APP-ANDROID
+				// Commit actions in the mounted tail row. A new virtual row created
+				// during native stream completion can remain detached on Android.
+				if (display.complete) {
+					const tailIndex = items.length - 1
+					const tail = items[tailIndex]
+					items[tailIndex] = { ...tail, toolbar: true } as ChatRenderItem
+				}
+				// #endif
+				// #ifndef APP-ANDROID
+				appendAiRenderItem(items, msg, RENDER_ITEM_TYPE_AI_TOOLBAR, false, 'toolbar', [toolbar])
+				// #endif
+			}
+			const rows = items.slice(rowStart)
+			messageRowCache.set(msg._id, { msg: msg, structure: structure, search: display.search, lateSearch: display.lateSearch, blocks: blocks, rows: rows, blockRowStart: blockRowStart } as MessageRowCache)
+			if (cached != null) {
+				const liveKeys = new Set<string>()
+				rows.forEach((row: ChatRenderItem) => { liveKeys.add(row.key) })
+				cached.rows.forEach((row: ChatRenderItem) => { if (!liveKeys.has(row.key)) rowCache.delete(row.key) })
+			}
+		return items
+	}
+
+	const messageComputations = new Map<string, { msg: MsgItem, rows: ComputedRef<ChatRenderItem[]> }>()
+	function createMessageRows(msg: MsgItem): ComputedRef<ChatRenderItem[]> {
+		// UTS Web lowers for-of bindings to var. Capture an invocation parameter,
+		// otherwise invalidated historical rows read the loop's final message.
+		return computed<ChatRenderItem[]>(() => buildMessageRows(msg))
+	}
+	// #ifdef APP-HARMONY
+	let lastAllRenderItems = [] as ChatRenderItem[]
+	// #endif
+	const allRenderItems = computed<ChatRenderItem[]>(() => {
+		const items: ChatRenderItem[] = []
+		for (const msg of msgList.value) {
+			let cached = messageComputations.get(msg._id)
+			if (cached == null || cached.msg != msg) {
+				cached = { msg: msg, rows: createMessageRows(msg) }
+				messageComputations.set(msg._id, cached)
+			}
+			items.push(...cached.rows.value)
+		}
+		// #ifdef APP-HARMONY
+		lastAllRenderItems = reuseRenderItems(items, lastAllRenderItems)
+		return lastAllRenderItems
+		// #endif
+		// #ifndef APP-HARMONY
+		return items
+		// #endif
 	})
-	
-	const lastMsg = computed<MsgItem | null>(() => {
-		return uniAi.lastAiMsg
-	})
-	
 	const chatActiveId = computed<string>(() => {
 		return uniAi.chat.activeId
 	})
-	
-	const chatTitle = computed<string>(() => {
-		if (isCustomProvider(uniAi.llm.provider)) {
-			return '与 ' + uniAi.llm.provider + ' 对话'
-		}
-		const title = uniAi.currentChat?.title ?? ''
-		if (title.length > 0) {
-			return title.length > 10 ? title.slice(0, 10) + '...' : title
-		}
-		return '新对话'
-	})
-	function scrollToLastMsg(userClick: boolean){
-		autoToLastMsg = true
-		scrollWithAnimation.value = userClick
-		bottomAnchorId.value = bottomAnchorId.value == 'last-msg-a' ? 'last-msg-b' : 'last-msg-a'
-		nextTick(() => {
-			scrollIntoView.value = bottomAnchorId.value
-			scrollInBottom.value = true
-		})
+
+	const orderStreamRows = ref(false)
+	const releasedStreamRows = ref<Set<string>>(new Set<string>())
+	let streamLayoutDeadline = 0
+	// #ifdef APP-HARMONY
+	const publishedStreamRowKeys = ref<Set<string>>(new Set<string>())
+	let streamRowFrame = 0
+	function resetStreamRowFrames() {
+		if (streamRowFrame != 0) cancelAnimationFrame(streamRowFrame)
+		streamRowFrame = 0
+		publishedStreamRowKeys.value = new Set<string>()
 	}
-	
-	const isDemo = ref(testMarkdownText.length > 0)
-	const demoPrompt = '给我 markdown 的各级标题，列表（含有序无序任务列表），简单的表格，引用，简单的 js 代码示例，链接，分割线，常见 LaTeX 数学公式，简单的流程图。注意：不要包裹在代码块里面'
-	const autoDemoRequested = ref<boolean>(false)
-	
-	// #ifdef WEB
-	setTimeout(() => {
-		if (isDemo.value) {
-			document.querySelector('.chat-input textarea')?.setAttribute('style', 'pointer-events: none;')
+	// #endif
+	watch(() => [chatActiveId.value, state.value], (current: string[], previous: string[]) => {
+		if (current[0] == previous[0] && current[1] == previous[1]) return
+		if (current[0] == previous[0] && current[1] == 'completed') return
+		orderStreamRows.value = current[0] == previous[0] && current[1] == 'processing'
+		releasedStreamRows.value = new Set<string>()
+		streamLayoutDeadline = 0
+		// #ifdef APP-HARMONY
+		resetStreamRowFrames()
+		// #endif
+	}, { flush: 'sync' })
+
+	const streamRowLimit = computed<number>(() => {
+		const items = allRenderItems.value
+		const replyId = uniAi.lastAiMsg?._id
+		if (!orderStreamRows.value || replyId == null || items[items.length - 1]?.msg._id != replyId) return items.length
+		const first = items.findIndex((item: ChatRenderItem): boolean => item.isAi && item.msg._id == replyId)
+		if (first < 0) return items.length
+		const released = releasedStreamRows.value
+		let limit = first + 1
+		for (let index = first + 1; index < items.length && items[index].msg._id == replyId; index++) {
+			if (released.has(items[index].key)) limit = index + 1
 		}
-	}, 0);
+		return limit < items.length && items[limit].msg._id == replyId ? limit : items.length
+	})
+
+	// #ifdef APP-HARMONY
+	// Keep the native list's input stable when only unpublished content changes.
+	function reuseRenderItems(next: ChatRenderItem[], previous: ChatRenderItem[]): ChatRenderItem[] {
+		return next.length == previous.length && next.every((row: ChatRenderItem, index: number): boolean => row == previous[index]) ? previous : next
+	}
+	let lastDesiredRenderItems = [] as ChatRenderItem[]
+	let lastPublishedRenderItems = [] as ChatRenderItem[]
+	// #endif
+	const desiredRenderItemList = computed<ChatRenderItem[]>(() => {
+		const items = allRenderItems.value
+		const limit = streamRowLimit.value
+		// #ifdef APP-HARMONY
+		lastDesiredRenderItems = reuseRenderItems(limit < items.length ? items.slice(0, limit) : items, lastDesiredRenderItems)
+		return lastDesiredRenderItems
+		// #endif
+		// #ifndef APP-HARMONY
+		return limit < items.length ? items.slice(0, limit) : items
+		// #endif
+	})
+
+	// #ifdef APP-HARMONY
+	const renderItemList = computed<ChatRenderItem[]>(() => {
+		const items = desiredRenderItemList.value
+		const replyId = uniAi.lastAiMsg?._id
+		const next = !orderStreamRows.value || replyId == null ? items : items.filter((row: ChatRenderItem): boolean => !row.isAi || row.msg._id != replyId || publishedStreamRowKeys.value.has(row.key))
+		lastPublishedRenderItems = reuseRenderItems(next, lastPublishedRenderItems)
+		return lastPublishedRenderItems
+	})
+	function releaseNextStreamRow() {
+		streamRowFrame = 0
+		if (viewDisposed || !orderStreamRows.value) return
+		const replyId = uniAi.lastAiMsg?._id
+		if (replyId == null) return
+		const pending = desiredRenderItemList.value.filter((row: ChatRenderItem): boolean => row.isAi && row.msg._id == replyId && !publishedStreamRowKeys.value.has(row.key))
+		if (pending.length == 0) return
+		const next = new Set<string>(publishedStreamRowKeys.value)
+		next.add(pending[0].key)
+		publishedStreamRowKeys.value = next
+		if (pending.length > 1) streamRowFrame = requestAnimationFrame(releaseNextStreamRow)
+	}
+	watch(desiredRenderItemList, () => {
+		if (orderStreamRows.value && streamRowFrame == 0) streamRowFrame = requestAnimationFrame(releaseNextStreamRow)
+	}, { flush: 'post' })
+	// #endif
+	// #ifndef APP-HARMONY
+	const renderItemList = desiredRenderItemList
+	// #endif
+
+	watch((): ChatRenderItem | null => {
+		const limit = streamRowLimit.value
+		return limit < allRenderItems.value.length ? allRenderItems.value[limit - 1] : null
+	}, (row: ChatRenderItem | null, _previous: ChatRenderItem | null, onCleanup) => {
+		if (row == null) {
+			streamLayoutDeadline = 0
+			return
+		}
+		if (streamLayoutDeadline == 0) streamLayoutDeadline = Date.now() + 500
+		let timer = 0
+		let cancelled = false
+		let stableHeight = 0
+		let stableSince = 0
+		const checkHeight = (height: number) => {
+			if (cancelled) return
+			const items = allRenderItems.value
+			const limit = streamRowLimit.value
+			if (limit >= items.length || items[limit - 1] != row) return
+			const now = Date.now()
+			if (now >= streamLayoutDeadline) {
+				// Recycled off-screen rows may never be measurable. Bound the whole batch.
+				const released = new Set<string>(releasedStreamRows.value)
+				for (let index = limit; index < items.length && items[index].msg._id == row.msg._id; index++) {
+					released.add(items[index].key)
+				}
+				releasedStreamRows.value = released
+			} else if (height > 0 && stableHeight > 0 && Math.abs(height - stableHeight) <= 0.5 && now - stableSince >= 32) {
+				releasedStreamRows.value.add(items[limit].key)
+			} else {
+				if (height <= 0 || stableHeight <= 0 || Math.abs(height - stableHeight) > 0.5) {
+					stableHeight = height
+					stableSince = now
+				}
+				timer = setTimeout(measure, 16)
+			}
+		}
+		function measure() {
+			// #ifdef MP-WEIXIN
+			const query = uni.createSelectorQuery().in(chatInstance)
+			query.select('#' + row!.id).boundingClientRect()
+			query.exec((result) => {
+				checkHeight((result[0] as NodeInfo | null)?.height ?? 0)
+			})
+			// #endif
+			// #ifndef MP-WEIXIN
+			let height = 0
+			try {
+				height = uni.getElementById(row!.id)?.getBoundingClientRect().height ?? 0
+			} catch (_) {
+				// A recycled native row can be temporarily detached.
+			}
+			checkHeight(height)
+			// #endif
+		}
+		timer = setTimeout(measure, 16)
+		const deadlineTimer = setTimeout(() => checkHeight(0), Math.max(0, streamLayoutDeadline - Date.now()))
+		onCleanup(() => {
+			cancelled = true
+			clearTimeout(timer)
+			clearTimeout(deadlineTimer)
+		})
+	}, { flush: 'post' })
+
+	const lastMsg = computed<MsgItem | null>(() => {
+		return uniAi.lastAiMsg
+	})
+
+	// #ifdef APP-HARMONY
+	const showPendingLoading = computed<boolean>(() => {
+		const msg = lastMsg.value
+		return state.value == 'processing' && msg != null && msg.body.length == 0
+			&& (msg.thinkContent ?? '').length == 0 && (msg.toolStatus ?? '').length == 0
+			&& (msg.toolResultText ?? '').length == 0 && msg.search?.status != 'searching'
+	})
+	const pendingSpinnerVisible = ref<boolean>(false)
+	const pendingSpinnerStyle = ref<string>('')
+	let pendingSpinnerMeasureTimer = 0
+
+	function updatePendingSpinnerPosition(): void {
+		if (!showPendingLoading.value || viewDisposed) {
+			pendingSpinnerVisible.value = false
+			return
+		}
+		const box = uni.getElementById('chat-scroll-box')?.getBoundingClientRect()
+		const list = uni.getElementById('msg-list')?.getBoundingClientRect()
+		const anchor = uni.getElementById('pending-spinner-anchor')?.getBoundingClientRect()
+		if (box == null || list == null || anchor == null || anchor.width == 0) {
+			pendingSpinnerVisible.value = false
+			return
+		}
+		pendingSpinnerStyle.value = 'top:' + (anchor.top - box.top).toString() + 'px;left:' + (anchor.left - box.left).toString() + 'px;'
+		pendingSpinnerVisible.value = anchor.bottom > list.top && anchor.top < list.bottom
+	}
+
+	watch(showPendingLoading, (visible: boolean) => {
+		pendingSpinnerVisible.value = false
+		pendingSpinnerMeasureTimer = clearTimer(pendingSpinnerMeasureTimer)
+		if (!visible) return
+		nextTick(() => {
+			if (viewDisposed) return
+			updatePendingSpinnerPosition()
+			pendingSpinnerMeasureTimer = setTimeout(() => {
+				pendingSpinnerMeasureTimer = 0
+				updatePendingSpinnerPosition()
+			}, 60)
+		})
+	})
 	// #endif
 	
-	function markQA() {
-		if (isDemo.value) {
-			chatInputContent.value = demoPrompt
-			// 跑测试不弹框
-			// uni.showModal({
-			// 	content: '已生成演示专用问题，且无法修改。\n 请点击右下角的发送按钮体验效果',
-			// 	showCancel: false
-			// });
+	const initialPositioning = ref(true)
+	let initializedScrollChatId = ''
+	watch(renderItemList, (items: ChatRenderItem[]) => {
+		const chatId = chatActiveId.value
+		if (items.length == 0 || initializedScrollChatId == chatId) return
+		initializedScrollChatId = chatId
+		positionInitialHistory(chatId)
+	}, { flush: 'post' })
+	async function positionInitialHistory(chatId: string) {
+		// A newly streaming reply belongs to the follow controller, not history positioning.
+		if (state.value == 'processing') {
+			initialPositioning.value = false
+			return
 		}
+		const version = bottomScrollVersion
+		// Only settle the first native layouts; never wait for rendering tasks or images.
+		for (let frame = 0; frame < 3; frame++) {
+			await nextTick()
+			await new Promise<void>((resolve) => { setTimeout(resolve, 16) })
+			if (viewDisposed || chatActiveId.value != chatId) return
+			if (version != bottomScrollVersion) break
+			// #ifndef MP-WEIXIN
+			const list = uni.getElementById('msg-list')
+			if (list != null) scrollTop.value = Math.max(0, list.scrollHeight - list.getBoundingClientRect().height)
+			// #endif
+		}
+		initialPositioning.value = false
 	}
 	
-	function syncScrollToBottomBtn() {
-		const shouldShow = !scrollInBottom.value && !scrolling.value
-		if (!shouldShow) {
-			if (showScrollToBottomTimer != 0) {
-				clearTimeout(showScrollToBottomTimer)
-				showScrollToBottomTimer = 0
+	let bottomScrollVersion = 0
+	let bottomFollowEnabled = false
+	let followChatId = ''
+	let markdownDemoChatId = ''
+	// #ifdef MP-WEIXIN
+	let bottomFollowTimer = 0
+	let bottomFollowBusy = false
+	// #endif
+	let followStableHeight = -1
+	let followStableSince = 0
+	let followFinalReady = false
+	let followBottomSince = 0
+	let followBottomHoldMs = 0
+	// #ifdef APP-HARMONY || APP-IOS
+	followBottomHoldMs = 350
+	// #endif
+	let enteredStreamingChat = false
+	// #ifndef MP-WEIXIN
+	// #ifdef APP-HARMONY
+	const bottomFollowMaxSpeed = 1000
+	// #endif
+	// #ifndef APP-HARMONY
+	const bottomFollowMaxSpeed = 800
+	// #endif
+	const bottomFollowAcceleration = 2400
+	const bottomFollowSlowdownSeconds = 0.28
+	const bottomFollowRestartDistance = 24
+	let bottomFollowFrame = 0
+	let bottomFollowLastTime = 0
+	let bottomFollowSpeed = 0
+	// #endif
+	// #ifdef APP-HARMONY
+	let bottomFollowIdleTimer = 0
+	let bottomFollowWallTime = 0
+	const bottomFollowFrameIntervals: number[] = []
+	let bottomFollowFrameIntervalIndex = 0
+	function wakeIdleBottomFollow() {
+		if (bottomFollowIdleTimer == 0 || !bottomFollowEnabled) return
+		clearTimeout(bottomFollowIdleTimer)
+		bottomFollowIdleTimer = 0
+		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
+	}
+	// #endif
+	function cancelBottomScroll() {
+		bottomScrollVersion += 1
+		bottomFollowEnabled = false
+		scrollWithAnimation.value = false
+		// #ifdef MP-WEIXIN
+		if (bottomFollowTimer != 0) clearInterval(bottomFollowTimer)
+		bottomFollowTimer = 0
+		// #endif
+		followStableHeight = -1
+		followStableSince = 0
+		followFinalReady = false
+		followBottomSince = 0
+		// #ifndef MP-WEIXIN
+		if (bottomFollowFrame != 0) cancelAnimationFrame(bottomFollowFrame)
+		bottomFollowFrame = 0
+		bottomFollowLastTime = 0
+		bottomFollowSpeed = 0
+		// #endif
+		// #ifdef APP-HARMONY
+		if (bottomFollowIdleTimer != 0) clearTimeout(bottomFollowIdleTimer)
+		bottomFollowIdleTimer = 0
+		// #endif
+	}
+
+	function bufferedFollowTarget(bottom: number, viewportHeight: number, timestamp: number): number {
+		const msg = uniAi.lastAiMsg
+		const finished = state.value == 'completed' && msg != null && msg.rendered == true
+			&& displayStates.get(msg!._id)?.final != null && !hasMessageRenderTasks(msg!._id)
+			&& streamRowLimit.value == allRenderItems.value.length
+			// #ifdef APP-HARMONY
+			&& renderItemList.value.length == allRenderItems.value.length
+			// #endif
+		if (!finished || Math.abs(bottom - followStableHeight) > 1) {
+			followStableHeight = bottom
+			followStableSince = timestamp
+			followBottomSince = 0
+		}
+		if (!finished) followFinalReady = false
+		else if (timestamp - followStableSince >= 150) followFinalReady = true
+		// #ifdef APP-IOS
+		// Follow the visible tail as soon as streaming ends, including while the
+		// final presentation is still preparing or mounting rows.
+		if (state.value == 'completed') return bottom
+		// #endif
+		// #ifdef MP
+		return bottom
+		// #endif
+		// #ifndef MP
+		return followFinalReady ? bottom : Math.max(0, bottom - viewportHeight / 3)
+		// #endif
+	}
+
+	// #ifndef MP-WEIXIN
+	function advanceBottomFollow(timestamp: number) {
+		bottomFollowFrame = 0
+		if (!bottomFollowEnabled || viewDisposed || followChatId != chatActiveId.value) return
+		// #ifdef APP-HARMONY
+		// Delayed VSync callbacks can arrive close together with distant frame timestamps.
+		// Use the actual callback interval, limiting each movement to the recent display cadence.
+		const now = Date.now()
+		const first = bottomFollowLastTime == 0
+		const rafDelta = first ? 16 : timestamp - bottomFollowLastTime
+		const actualDelta = first ? 16 : now - bottomFollowWallTime
+		if (!first && rafDelta >= 4) {
+			const sample = Math.min(32, rafDelta)
+			if (bottomFollowFrameIntervals.length < 8) bottomFollowFrameIntervals.push(sample)
+			else bottomFollowFrameIntervals[bottomFollowFrameIntervalIndex] = sample
+			bottomFollowFrameIntervalIndex = (bottomFollowFrameIntervalIndex + 1) % 8
+		}
+		let nominal = bottomFollowFrameIntervals.length == 0 ? 16 : 32
+		for (const sample of bottomFollowFrameIntervals) nominal = Math.min(nominal, sample)
+		const elapsed = Math.min(32, nominal * 1.25, Math.max(1, actualDelta))
+		bottomFollowWallTime = now
+		// #endif
+		// #ifndef APP-HARMONY
+		const elapsed = bottomFollowLastTime == 0 ? 16 : Math.min(32, Math.max(1, timestamp - bottomFollowLastTime))
+		// #endif
+		bottomFollowLastTime = timestamp
+		// #ifdef APP-HARMONY
+		const list = followList.value ?? uni.getElementById('msg-list')
+		// #endif
+		// #ifndef APP-HARMONY
+		const list = uni.getElementById('msg-list')
+		// #endif
+		if (list != null && msgList.value.length > 0) {
+			const top = list.scrollTop
+			// #ifdef APP-HARMONY
+			const viewportHeight = readFollowViewport(list)
+			// #endif
+			// #ifndef APP-HARMONY
+			const viewportHeight = list.getBoundingClientRect().height
+			// #endif
+			const realBottom = Math.max(0, list.scrollHeight - viewportHeight)
+			// #ifdef APP-HARMONY
+			scrollInBottom.value = realBottom - top <= 1
+			scrollHasOverflow.value = realBottom > 1
+			// #endif
+			const bottom = bufferedFollowTarget(realBottom, viewportHeight, timestamp)
+			const remaining = bottom - top
+			const shouldAdvance = remaining > 1 &&
+				(bottomFollowSpeed > 0 || followFinalReady || remaining >= bottomFollowRestartDistance
+					// #ifdef APP-IOS
+					|| state.value == 'completed'
+					// #endif
+				)
+			if (shouldAdvance) {
+				const seconds = elapsed / 1000
+				const targetSpeed = Math.min(bottomFollowMaxSpeed, remaining / bottomFollowSlowdownSeconds)
+				// New rows increase the target gradually; an approaching target limits speed immediately.
+				bottomFollowSpeed = Math.min(targetSpeed, bottomFollowSpeed + bottomFollowAcceleration * seconds)
+				let minimumStep = 0.5
+				// #ifdef APP-IOS
+				// The native offset can round away a fractional correction near the bottom.
+				if (state.value == 'completed') minimumStep = 1
+				// #endif
+				const step = Math.min(remaining, Math.max(minimumStep, bottomFollowSpeed * seconds))
+				list.scrollTop = top + step
+			} else {
+				bottomFollowSpeed = 0
 			}
-			showScrollToBottom.value = false
+			if (followFinalReady && remaining <= 1) {
+				// A lazily measured last row can still resize after the first arrival.
+				if (followBottomSince == 0) followBottomSince = timestamp
+				if (timestamp - followBottomSince >= followBottomHoldMs) {
+					cancelBottomScroll()
+					followChatId = ''
+					return
+				}
+			} else {
+				followBottomSince = 0
+			}
+			// #ifdef APP-HARMONY
+			// Pause native measurements while waiting for enough new content to move.
+			if (!shouldAdvance) {
+				bottomFollowLastTime = 0
+				bottomFollowIdleTimer = setTimeout(() => {
+					wakeIdleBottomFollow()
+				}, 80)
+				return
+			}
+			// #endif
+		}
+		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
+	}
+	// #endif
+
+	function startBottomFollow() {
+		if (bottomFollowEnabled || followChatId.length == 0 || followChatId != chatActiveId.value) return
+		bottomFollowEnabled = true
+		// #ifdef APP-HARMONY
+		bottomFollowFrameIntervals.length = 0
+		bottomFollowFrameIntervalIndex = 0
+		// #endif
+		// #ifndef MP-WEIXIN
+		bottomFollowLastTime = 0
+		bottomFollowFrame = requestAnimationFrame(advanceBottomFollow)
+		// #endif
+		// #ifdef MP-WEIXIN
+		// Mini-programs follow the measured bottom directly.
+		bottomFollowTimer = setInterval(async () => {
+			if (!bottomFollowEnabled || bottomFollowBusy || msgList.value.length == 0) return
+			bottomFollowBusy = true
+			try {
+				await scrollToLastMsg()
+			} finally {
+				bottomFollowBusy = false
+			}
+		}, 80)
+		// #endif
+	}
+
+	async function onScrollButtonClick() {
+		const chatId = chatActiveId.value
+		const toTop = scrollHasOverflow.value && scrollInBottom.value
+		if (!toTop && state.value == 'processing') {
+			if (bottomFollowEnabled) return
+			cancelBottomScroll()
+			followChatId = chatId
+			startBottomFollow()
 			return
 		}
-		if (showScrollToBottom.value || showScrollToBottomTimer != 0) {
+
+		cancelBottomScroll()
+		const version = bottomScrollVersion
+		scrollTop.value = currentScrollTop
+		await nextTick()
+		if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+		scrollWithAnimation.value = state.value != 'processing'
+		await nextTick()
+		if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+		if (toTop) {
+			scrollTop.value = 0
+		} else {
+			await scrollToLastMsg(false, true)
+		}
+	}
+
+	function onComposerScrollRequest() {
+		// Focus/keyboard events must neither bypass the buffer nor resume an interrupted reply.
+		if (state.value == 'processing' || followChatId == chatActiveId.value) return
+		cancelBottomScroll()
+		scrollToLastMsg()
+	}
+
+	async function positionSentUserMessage(messageId: string) {
+		const chatId = chatActiveId.value
+		const version = bottomScrollVersion
+		// The processing-state watcher first installs the output follow controller.
+		// Wait for that flush and the user's list-item before issuing the one-off jump.
+		await nextTick()
+		if (viewDisposed || version != bottomScrollVersion || chatActiveId.value != chatId || lastUserMessageId.value != messageId) return
+		await scrollToLastMsg(true)
+	}
+
+	async function scrollToLastMsg(forceBottom: boolean = false, animate: boolean = false) {
+		bottomScrollVersion += 1
+		const version = bottomScrollVersion
+		const chatId = chatActiveId.value
+		let bottomChecks = 0
+		let positioned = false
+		let lastAnimatedCommandAt = 0
+		const targetMessage = uniAi.lastAiMsg
+		const targetBody = targetMessage?.body ?? ''
+		const waitForPreparedReply = targetMessage?.rendered == true
+		const deadline = Date.now() + 16000
+		// A single click owns this bounded operation. Newly mounted virtual items
+		// can correct scrollHeight, so measure again instead of keeping a bottom anchor.
+		while (Date.now() < deadline) {
+			await nextTick()
+			if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value || msgList.value.length == 0) return
+			let remaining = 0
+			let top = currentScrollTop
+			let viewportHeight = 0
+			// #ifndef MP-WEIXIN
+			const list = uni.getElementById('msg-list')
+			if (list == null) return
+			top = list.scrollTop
+			viewportHeight = list.getBoundingClientRect().height
+			remaining = Math.max(0, list.scrollHeight - viewportHeight - top)
+			// #endif
+			// #ifdef MP-WEIXIN
+			remaining = await new Promise<number>((resolve) => {
+				const query = uni.createSelectorQuery().in(chatInstance)
+				query.select('#msg-list').boundingClientRect()
+				query.select('#msg-list-bottom').boundingClientRect()
+				query.exec((result) => {
+					const list = result[0] as NodeInfo | null
+					const bottom = result[1] as NodeInfo | null
+					viewportHeight = list?.height ?? 0
+					resolve(Math.max(0, (bottom?.bottom ?? 0) - (list?.bottom ?? 0)))
+				})
+			})
+			// #endif
+			if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+			let buffered = false
+			// #ifndef MP-WEIXIN
+			buffered = !forceBottom && followChatId == chatId && bottomFollowEnabled
+			if (buffered) {
+				const bottom = top + remaining
+				remaining = Math.max(0, bufferedFollowTarget(bottom, viewportHeight, Date.now()) - top)
+				if (followFinalReady && remaining <= 1) {
+					cancelBottomScroll()
+					followChatId = ''
+					return
+				}
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (!forceBottom && bottomFollowEnabled && remaining <= 1 && state.value == 'completed'
+				&& targetMessage != null && targetMessage!.rendered == true && streamRowLimit.value == allRenderItems.value.length
+				&& displayStates.get(targetMessage!._id)?.final != null && !hasMessageRenderTasks(targetMessage!._id)) {
+				cancelBottomScroll()
+				followChatId = ''
+				return
+			}
+			// #endif
+			// Finish a completed reply's pending presentation, but never follow new output.
+			if ((uniAi.lastAiMsg?._id ?? '') != (targetMessage?._id ?? '')) break
+			if ((targetMessage?.body ?? '') != targetBody && (!forceBottom || positioned)) break
+			const presentationPending = waitForPreparedReply && targetMessage != null &&
+				(displayStates.get(targetMessage!._id)?.final == null || streamRowLimit.value < allRenderItems.value.length)
+			bottomChecks = remaining <= 1 && !presentationPending ? bottomChecks + 1 : 0
+			if (bottomChecks >= 2) break
+			// Let the native animation settle before correcting a virtual list's height.
+			const canSetScrollTop = !animate || lastAnimatedCommandAt == 0 ||
+				(!scrolling.value && Date.now() - lastAnimatedCommandAt >= 300)
+			if (remaining > 1 && canSetScrollTop) {
+				scrollTop.value = top
+				await nextTick()
+				if (viewDisposed || version != bottomScrollVersion || chatId != chatActiveId.value) return
+				scrollTop.value = top + (buffered ? Math.min(remaining, Math.max(1, remaining * (1 - Math.exp(-80 / 60)))) : remaining)
+				if (animate) lastAnimatedCommandAt = Date.now()
+			}
+			positioned = true
+			await new Promise<void>((resolve) => { setTimeout(() => { resolve() }, presentationPending ? 50 : 16) })
+		}
+		if (animate && version == bottomScrollVersion && chatId == chatActiveId.value) scrollWithAnimation.value = false
+		setIsInScrollBottom()
+	}
+
+	function clearTimer(timer: number): number {
+		if (timer != 0) {
+			clearTimeout(timer)
+		}
+		return 0
+	}
+
+	watch(state, (value: string) => {
+		if (value == 'processing') {
+			// Opening an already streaming conversation is navigation, not a new send.
+			if (enteredStreamingChat) return
+			cancelBottomScroll()
+			followChatId = ''
+			if (markdownDemoChatId == chatActiveId.value) {
+				followChatId = chatActiveId.value
+				startBottomFollow()
+			}
 			return
 		}
-		showScrollToBottomTimer = setTimeout(() => {
-			showScrollToBottom.value = true
-			showScrollToBottomTimer = 0
-		}, 180)
+		enteredStreamingChat = false
+		if (followChatId.length == 0) return
+		// Keep the buffer until the completed reply finishes rendering and settles.
+		if (value == 'completed' && bottomFollowEnabled) return
+		cancelBottomScroll()
+		followChatId = ''
+	}, { flush: 'post' })
+
+	const lastUserMessageId = computed<string>(() => {
+		for (let index = msgList.value.length - 1; index >= 0; index--) {
+			const msg = msgList.value[index]
+			if (msg.from_uid != 'uni-ai') return msg._id
+		}
+		return ''
+	})
+	watch(lastUserMessageId, async (messageId: string) => {
+		if (markdownDemoChatId != chatActiveId.value || messageId.length == 0 || state.value != 'processing' || enteredStreamingChat) return
+		await positionSentUserMessage(messageId)
+	}, { flush: 'post' })
+
+	function resetScrollStateForEmptyChat() {
+		cancelBottomScroll()
+		followChatId = ''
+		currentScrollTop = 0
+		scrollTop.value = 0
+		scrollInBottom.value = true
+		scrollHasOverflow.value = false
 	}
 
 	function updateScrollInBottom() {
+		// #ifdef APP-HARMONY
+		// The active follow frame already reads the list geometry and updates both flags.
+		if (bottomFollowEnabled) return
+		// #endif
+		// #ifdef MP-WEIXIN
+		const chatId = chatActiveId.value
+		nextTick(() => {
+			if (viewDisposed || msgList.value.length == 0) return
+			const query = uni.createSelectorQuery().in(chatInstance)
+			query.select('#msg-list').boundingClientRect()
+			query.select('#msg-list-bottom').boundingClientRect()
+			query.exec((result) => {
+				if (viewDisposed || chatId != chatActiveId.value) return
+				const list = result[0] as NodeInfo | null
+				const bottom = result[1] as NodeInfo | null
+				if (list == null || bottom == null) return
+				const diff = (bottom.bottom ?? 0) - (list.bottom ?? 0)
+				scrollInBottom.value = diff <= 1
+				scrollHasOverflow.value = diff + currentScrollTop > 1
+			})
+		})
+		// #endif
 		// #ifndef MP-WEIXIN
 		nextTick(() => {
+			// #ifdef APP-HARMONY
+			if (bottomFollowEnabled) return
+			// #endif
 			const scrollList = uni.getElementById('msg-list')
 			if (scrollList != null) {
-				const diff: number = scrollList.scrollHeight - scrollList.scrollTop - scrollList.offsetHeight
-				const isInBottom = scrollInBottom.value ? diff < 60 : diff < 30
-				if (scrollInBottom.value != isInBottom) {
-					scrollInBottom.value = isInBottom
-				}
-				if (scrollTouch.value || mouseScroll) {
-					autoToLastMsg = !(diff > 3)
-				}
-				syncScrollToBottomBtn()
+				const scrollRange = scrollList.scrollHeight - scrollList.getBoundingClientRect().height
+				scrollInBottom.value = scrollRange - scrollList.scrollTop <= 1
+				scrollHasOverflow.value = scrollRange > 1
 			}
 		})
 		// #endif
 	}
 
 	function setIsInScrollBottom() {
-		if (scrollBottomCheckTimer != 0) {
-			return
-		}
-		scrollBottomCheckTimer = setTimeout(() => {
-			scrollBottomCheckTimer = 0
-			updateScrollInBottom()
-		}, 120)
+		// #ifdef APP-HARMONY
+		// Programmatic scrollTop writes also emit scrollend on HarmonyOS.
+		if (bottomFollowEnabled) return
+		// #endif
+		if (scrollBottomCheckQueued) return
+		scrollBottomCheckQueued = true
+		nextTick(() => {
+			scrollBottomCheckQueued = false
+			if (!viewDisposed) updateScrollInBottom()
+		})
 	}
 	
 	watch(chatActiveId, () => {
-		scrollToLastMsg(false)
+		cancelBottomScroll()
+		enteredStreamingChat = state.value == 'processing'
+		followChatId = ''
+		initialPositioning.value = true
+		initializedScrollChatId = ''
+		displayStates.clear()
+		messageComputations.clear()
+		markdownBlockCache.clear()
+		messageRowCache.clear()
+		rowCache.clear()
+		// #ifdef APP-HARMONY
+		clearUserMessageLayouts()
+		// #endif
+		currentScrollTop = 0
+		scrollTop.value = 0
+		scrollInBottom.value = true
+		scrollHasOverflow.value = false
 		nextTick(() => {
 			if (lastMsg.value != null) lastMsg.value.rendered = true
+			if (msgList.value.length > 0) {
+				updateScrollInBottom()
+			}
 		})
 	}, { deep: true, immediate: true })
-	
-	const lockAutoToLastMsg = () => {
-		if (!needSetLockAutoToLastMsg) return
-		const lastMsgEl: UniElement | null = uni.getElementById('msg-item-' + lastMsg.value?._id)
-		const scrollList: UniElement | null = uni.getElementById('msg-list')
-		if (lastMsgEl == null || scrollList == null) return 
-		if (msgList.value.length < 3 || scrollList.offsetHeight < lastMsgEl.offsetHeight) {
-			autoToLastMsg = false
-			needSetLockAutoToLastMsg = false
+
+	watch((): number => msgList.value.length, () => {
+		if (msgList.value.length == 0) {
+			resetScrollStateForEmptyChat()
 		}
+		const activeIds = new Set<string>()
+		msgList.value.forEach((msg: MsgItem) => { activeIds.add(msg._id) })
+		messageRowCache.forEach((cached: MessageRowCache, id: string) => {
+			if (activeIds.has(id)) return
+			displayStates.delete(id)
+			messageComputations.delete(id)
+			cached.rows.forEach((row: ChatRenderItem) => { rowCache.delete(row.key) })
+			messageRowCache.delete(id)
+			markdownBlockCache.delete(id)
+			// #ifdef APP-HARMONY
+			forgetUserMessageLayout(id)
+			// #endif
+		})
+	})
+	
+	let scrollUpdateQueued = false
+	let viewDisposed = false
+	watch(() => {
+		const msg = lastMsg.value
+		return {
+			id: msg?._id ?? '',
+			// #ifndef APP-ANDROID || APP-HARMONY
+			body: msg?.body ?? '',
+			// #endif
+			// #ifdef APP-ANDROID || APP-HARMONY
+			presentation: msg != null ? uniAiMdStreamGetRevision(msg._id) : 0,
+			// #endif
+			html: msg?.markdownHtml ?? '',
+			think: msg?.thinkContent ?? '',
+			error: msg?.error_msg ?? '',
+			rendered: msg?.rendered ?? false,
+			// #ifndef APP-ANDROID || APP-HARMONY
+			uniAiMdRevision: msg?.uniAiMdRevision ?? 0,
+			rebuildVersion: rebuildVersion.value,
+			// #endif
+			state: state.value,
+			layout: msg != null ? readMessageLayoutRevision(msg._id) : 0
+		}
+	}, async () => {
+		// #ifdef APP-ANDROID || APP-HARMONY
+		if (scrollUpdateQueued) return
+		scrollUpdateQueued = true
+		const chatId = chatActiveId.value
+		await nextTick()
+		scrollUpdateQueued = false
+		if (viewDisposed || chatId != chatActiveId.value) return
+		// #endif
+		// #ifdef APP-HARMONY
+		// Recheck after a presentation update without waiting for the idle poll.
+		wakeIdleBottomFollow()
+		// #endif
+		setIsInScrollBottom()
+	})
+	
+	const changeThinkContent = (_hideThinkContent: boolean) => {
+		setIsInScrollBottom()
 	}
 	
-	watch(lastMsg, async () => {
-		setIsInScrollBottom()
-		lockAutoToLastMsg()
-		if (!scrollTouch.value && autoToLastMsg) {
-			await nextTick()
-			scrollToLastMsg(false)
-		}
-	}, { deep: true })
-	
-	const changeThinkContent = (hideThinkContent: boolean) => {
-		setIsInScrollBottom()
+	const resolveCopyText = (item: MsgItem): string => {
+		// 请求出错时错误信息存放于 error_msg，优先复制错误信息，便于用户反馈问题
+		const errorMsg = item.error_msg
+		if (errorMsg != null && errorMsg.length > 0) return errorMsg
+		return item.body
 	}
 	
 	const onlongTapMsg = (item: MsgItem) => {
-		// console.log('onlongTapMsg', item)
 		if (scrolling.value) {
 			return
 		}
-		const itemList = ['复制'] as string[]
+		// AI rich-text handles copy/select through its native user-select menu.
+		// Do not open the message action sheet for the same long-press gesture.
+		if (item.from_uid == 'uni-ai') {
+			return
+		}
+		const itemList = [tr('复制', 'Copy')] as string[]
 		const isAiMsg = item.from_uid == 'uni-ai'
-		itemList.push(isAiMsg ? '选择' : '修改')
+		itemList.push(isAiMsg ? tr('选择', 'Select') : tr('修改', 'Edit'))
 		uni.showActionSheet({
 			itemList,
 			success: (res: ShowActionSheetSuccess) => {
 				if (res.tapIndex == 0) {
 					uni.setClipboardData({
-						data: item.body,
+						data: resolveCopyText(item),
+						showToast: false,
 						success: () => {
 							nextTick(()=>{
-								uni.showToast({
-									title: '复制成功',
-									icon: 'success'
-								})
+								utils.showCopySuccessToast()
+							})
+						},
+						fail: () => {
+							nextTick(()=>{
+								utils.showCopyFailureToast()
 							})
 						}
 					})
 				} else if (res.tapIndex == 1) {
 					if (isAiMsg) {
-						console.log('选择')
 						uni.navigateTo({
 							url: '/uni_modules/uni-ai-x/pages/select-text/select-text?msgId=' + item._id,
 							fail(err){
@@ -295,162 +1481,237 @@
 							}
 						})
 					} else {
-						console.log('修改')
-						chatInputContent.value = item.body
+						uniAi.startEditMsg(item)
 					}
 				}
 			},
-			fail(err){
-			}
 		})
 	}
 	
-	const onKeyboardheightchange = (res: UniInputKeyboardHeightChangeEvent) => {
-		keyboardHeight.value = res.detail.height
-	}
-
-	const menuIsChangeIng = ref<boolean>(false)
-	let menuIsChangeIngT = 0
-	function setMenuIsChangeIng() {
-		if (menuIsChangeIngT != 0) {
-			clearTimeout(menuIsChangeIngT)
-		}
-		menuIsChangeIng.value = true
-		menuIsChangeIngT = setTimeout(() => {
-			menuIsChangeIng.value = false
-		}, 1000)
-	}
-
-	watchEffect(() => {
-		uniAi.canRender = !scrollTouch.value && !scrolling.value && !menuIsChangeIng.value
-	})
-	
 	const changeMenu = () => {
-		setMenuIsChangeIng()
 		emit('change-menu')
 	}
 	
 	const closeMenu = () => {
-		setMenuIsChangeIng()
 		emit('close-menu')
 	}
 	
-	const onScroll = (e: UniScrollEvent) => {
+	function finishScrollWhenIdle() {
+		const remaining = 180 - (Date.now() - lastScrollAt)
+		if (remaining > 0) {
+			scrollingT = setTimeout(finishScrollWhenIdle, remaining)
+			return
+		}
+		scrollingT = 0
+		scrolling.value = false
+		updateScrollInBottom()
+	}
+
+	const onScroll = (event: UniScrollEvent) => {
+
+		currentScrollTop = event.detail.scrollTop
+		// #ifdef APP-HARMONY
+		if (showPendingLoading.value) updatePendingSpinnerPosition()
+		if (!bottomFollowEnabled) {
+			if (followViewportHeight > 0 && event.detail.scrollHeight > 0) {
+				const range = event.detail.scrollHeight - followViewportHeight
+				scrollInBottom.value = range - currentScrollTop <= 1
+				scrollHasOverflow.value = range > 1
+			} else setIsInScrollBottom()
+		}
+		// #endif
+		// #ifndef APP-HARMONY
 		setIsInScrollBottom()
-		scrolling.value = true
-		syncScrollToBottomBtn()
-		if (scrollingT != 0) {
-			clearTimeout(scrollingT)
-		}
-		scrollingT = setTimeout(() => {
-			scrolling.value = false
-			syncScrollToBottomBtn()
-		}, 500)
+		// #endif
+		if (!scrolling.value) scrolling.value = true
+		lastScrollAt = Date.now()
+		if (scrollingT == 0) scrollingT = setTimeout(finishScrollWhenIdle, 180)
 	}
 
-	function removeImg(index: number) {
-		uniAi.imgList.splice(index, 1)
-	}
-
-	function previewImage(urls: string[], index: number) {
-		uni.previewImage({
-			urls,
-			current: index
-		})
-	}
-
-	let touchClearTimer: number = 0
-	function setTouchState(state: boolean) {
-		if (touchClearTimer != 0) {
-			clearTimeout(touchClearTimer)
-			touchClearTimer = 0
+	const runMarkdownDemo = async () => {
+		if (state.value == 'processing') return
+		cancelBottomScroll()
+		followChatId = ''
+		markdownDemoChatId = chatActiveId.value
+		try {
+			await runFullMarkdownDemo()
+		} catch (error) {
+			cancelBottomScroll()
+			followChatId = ''
+			console.error('[uni-ai-x][Markdown示例] 运行失败', error)
+		} finally {
+			// The demo runner is installed before streaming, and sendMsg returns after starting it.
+			await nextTick()
+			markdownDemoChatId = ''
 		}
-		if (state) {
-			scrollTouch.value = true
-		} else {
-			touchClearTimer = setTimeout(() => {
-				scrollTouch.value = false
-				touchClearTimer = 0
-			}, 2000)
-		}
+	}
+	type WelcomePrompt = {
+		label: string
+		icon: string
+		prompt: string
+	}
+	const welcomePrompts = computed<WelcomePrompt[]>(() => {
+		const prompts: WelcomePrompt[] = []
+	if (mcpServers.some((server): boolean =>
+		server.id == 'weather' && server.url.length > 0 &&
+		(server.tools == null || (server.tools.includes('openmeteo_search_locations') && server.tools.includes('openmeteo_get_forecast')))
+	)) {
+		prompts.push({ label: tr('MCP 示例：查天气', 'MCP example: Weather'), icon: 'search-outline', prompt: tr('帮我查一下北京现在的天气', 'What is the weather in Beijing right now?') })
+	}
+	// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+	prompts.push({ label: tr('工具调用示例：创建日程提醒', 'Tool example: Calendar reminder'), icon: 'alarm-clock-outline', prompt: tr('帮我在 15 分钟后创建一个“测试日程”提醒，持续 30 分钟，提前 5 分钟提醒', 'Create a test calendar reminder in 15 minutes, lasting 30 minutes, with an alert 5 minutes before.') })
+	// #endif
+		return prompts
+	})
+	const showToolExamples = computed<boolean>(() => {
+		if (uniAi.llm.provider != 'qiniu' && uniAi.llm.provider != 'deepseek') return false
+		const model = llmModelMap.get(uniAi.llm.provider)?.models.find((item) => item.modelId == uniAi.llm.model)
+		return model?.toolCall == true
+	})
+	const sendWelcomePrompt = (prompt: string) => {
+		if (state.value == 'processing' || uniAi.currentChat == null) return
+		uniAi.sendMsg(prompt)
+		uniAi.currentChat!.inputContent = ''
 	}
 	
+
+
+
+	// #ifdef WEB
+	let webScrollBox: HTMLElement | null = null
+	// Desktop scrolling does not emit touchstart. Keep interruption local to this chat.
+	function interruptWebFollow(event: Event) {
+		const target = event.target as HTMLElement | null
+		if (target?.closest('#msg-list') == null) return
+		cancelBottomScroll()
+	}
+	// #endif
+
 	onMounted(() => {
-		if (isDemo.value && msgList.value.length == 0 && state.value == 'none' && !autoDemoRequested.value) {
-			autoDemoRequested.value = true
-			chatInputContent.value = demoPrompt
-			nextTick(() => {
-				uniAi.sendMsg(demoPrompt)
-				chatInputContent.value = ''
-			})
-		}
-		uniAi.onBeforeRequestAi(() => {
-			autoToLastMsg = true
-			needSetLockAutoToLastMsg = true
-			scrollToLastMsg(false)
-		})
-		// #ifdef H5
-		window.addEventListener('wheel', (e: WheelEvent) => {
-			mouseScroll = true
-			let clear: number = 0
-			clear = setTimeout(() => {
-				mouseScroll = false
-				clearTimeout(clear)
-			}, 1000)
-		})
+		// #ifdef WEB
+		webScrollBox = document.getElementById('chat-scroll-box')
+		webScrollBox?.addEventListener('wheel', interruptWebFollow, { passive: true })
+		webScrollBox?.addEventListener('pointerdown', interruptWebFollow, { passive: true })
+		// #endif
+		// #ifdef APP-IOS
+		pollRebuildResults()
+		rebuildPollTimer = setInterval(pollRebuildResults, 100)
+		// #endif
+		// #ifndef APP-IOS
+		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		setAiWorkerRebuildListener(onRebuildResult)
+		// #endif
 		// #endif
 
 		// #ifdef MP-WEIXIN
-		const observer = uni.createIntersectionObserver(getCurrentInstance().proxy,{});
-		observer.relativeTo('#msg-list').observe('#last-msg', (result: any) => {
-			scrollInBottom.value = result.intersectionRatio > 0
-			syncScrollToBottomBtn()
-		})
+		updateScrollInBottom()
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		webScrollBox?.removeEventListener('wheel', interruptWebFollow)
+		webScrollBox?.removeEventListener('pointerdown', interruptWebFollow)
+		webScrollBox = null
+		// #endif
+		viewDisposed = true
+		cancelBottomScroll()
+		displayStates.clear()
+		messageComputations.clear()
+		if (state.value == 'processing') uniAi.abortRequest()
+		// #ifdef APP-IOS
+		if (rebuildPollTimer != 0) clearInterval(rebuildPollTimer)
+		rebuildPollTimer = 0
+		// #endif
+		// #ifndef APP-IOS
+		// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+		setAiWorkerRebuildListener(null)
+		// #endif
+		// #endif
+		scrollingT = clearTimer(scrollingT)
+		// #ifdef APP-HARMONY
+		clearUserMessageLayouts()
+		pendingSpinnerMeasureTimer = clearTimer(pendingSpinnerMeasureTimer)
+		resetStreamRowFrames()
+		disconnectFollowViewportObserver()
 		// #endif
 	})
 </script>
 
 <style lang="scss">
 @import '@/uni_modules/uni-ai-x/static/css/variables.scss';
-.ui-theme-light {
-	--mask-overlay: rgba(0, 0, 0, 0.05);
-  	--user-msg-bg: #f9fbff;
-}
-.ui-theme-dark {
-	--mask-overlay: rgba(0, 0, 0, 0.2);
-	--user-msg-bg: #414158;
-}
 
 .chat-box {
-	width: 750rpx;
-	padding-top: env(safe-area-inset-top);
-}
-
-.chat-box-nav-bar {
-	flex-direction: row;
-	align-items: center;
-	justify-content: space-between;
-	padding: 10px;
-	background-color: var(--bg-primary);
-}
-
-.chat-box-chat-title {
-	font-size: 16px;
-	color: var(--text-primary);
-}
-
-.chat-box-mask {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 100%;
+	width: 50%;
 	height: 100%;
-	background-color: var(--mask-overlay);
+	/* #ifndef MP-WEIXIN */
+	padding-top: env(safe-area-inset-top);
+	/* #endif */
 }
 
 .chat-box-chat {
+	justify-content: flex-end;
 	flex: 1;
+	position: relative;
+	overflow: hidden;
+}
+
+.calendar-confirmation-overlay {
+	position: fixed;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 110;
+	justify-content: center;
+	align-items: center;
+	background-color: rgba(0, 0, 0, 0.7);
+}
+
+.calendar-confirmation-modal {
+	width: 86%;
+	max-width: 360px;
+	padding: 20px;
+	border-radius: 8px;
 	background-color: var(--bg-primary);
+}
+
+.calendar-confirmation-title {
+	font-size: 17px;
+	font-weight: 600;
+	color: var(--text-primary);
+	margin-bottom: 12px;
+}
+
+.calendar-confirmation-detail {
+	font-size: 14px;
+	line-height: 22px;
+	color: var(--text-secondary);
+}
+
+.calendar-confirmation-actions {
+	flex-direction: row;
+	margin-top: 18px;
+}
+
+.calendar-confirmation-button {
+	flex: 1;
+	height: 42px;
+	line-height: 42px;
+	font-size: 14px;
+	margin: 0;
+	padding: 0;
+	border-radius: 4px;
+}
+
+.calendar-confirmation-cancel {
+	margin-right: 8px;
+	color: var(--text-primary);
+}
+
+.calendar-confirmation-open {
+	background-color: #1677c9;
+	color: #fff;
 }
 
 .chat-box-scroll-view-box {
@@ -460,179 +1721,107 @@
 
 .chat-box-msg-list {
 	flex: 1;
+	margin-bottom: 140px;
 }
 
-.chat-box-user-msg {
-	align-items: flex-end;
-	padding: 10px;
+.chat-box-pending-loading {
+	position: absolute;
+	width: 16px;
+	height: 16px;
+	border-color: #aaaaaa;
+	z-index: 15;
 }
 
-.chat-box-user-msg-text {
-	font-size: 16px;
-	max-width: 600rpx;
-	padding: 12px;
-	border-radius: 15px 15px 0 15px;
-	background-color: var(--user-msg-bg);
-	color: var(--text-primary);
-	/* #ifdef WEB */
-	user-select: text;
-	/* #endif */
-}
-
-.chat-box-img-group {
+.chat-box-add-chat {
+	position: absolute;
+	bottom: 150px;
+	left: 50%;
+	margin-left: -55px;
+	width: 110px;
 	flex-direction: row;
-	flex-wrap: wrap;
-	margin: 5px;
-}
-
-.chat-box-img {
-	width: 20px;
-	height: 20px;
-	margin: 5px;
-	border-radius: 3px;
+	justify-content: center;
+	z-index: 20;
 }
 
 .chat-box-welcome-msg-box {
-	margin: auto 20px;
+	flex: 1;
+	width: 100%;
+	padding: 0 20px;
+	box-sizing: border-box;
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
 }
 
 .chat-box-welcome-logo {
-	width: 50px;
-	height: 50px;
-	margin-bottom: 20px;
+	width: 44px;
+	height: 44px;
+	margin-bottom: 18px;
 }
 
 .chat-box-welcome-title {
-	font-size: 24px;
+	font-size: 23px;
 	font-weight: bold;
 	color: var(--text-primary);
 	margin-bottom: 10px;
 }
 
 .chat-box-welcome-text {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 0 10px;
 	font-size: 16px;
 	color: var(--text-secondary);
 	text-align: center;
 	line-height: 24px;
-	margin: 0 30px;
+}
+
+.chat-box-welcome-actions {
+	width: 100%;
+	max-width: 360px;
+	margin-top: 20px;
+	flex-direction: column;
+}
+
+.chat-box-welcome-demo-btn {
+	width: 100%;
+	min-height: 48px;
+	margin: 5px 0;
+	padding: 8px 12px;
+	box-sizing: border-box;
+	flex-direction: row;
+	align-items: center;
+	border: 1px solid var(--border-color);
+	border-radius: 16px;
+	background-color: var(--bg-primary);
+}
+
+.chat-box-welcome-demo-icon {
+	width: 28px;
+	margin-right: 8px;
+}
+
+.chat-box-welcome-demo-btn-text {
+	flex: 1;
+	font-size: 14px;
+	color: var(--text-primary);
 }
 
 .chat-box-scroll-to-bottom {
 	position: absolute;
-	bottom: 10px;
-	right: 10px;
-	width: 35px;
-	height: 35px;
+	bottom: 150px;
+	right: 24px;
+	width: 32px;
+	height: 32px;
+	flex-direction: row;
 	justify-content: center;
 	align-items: center;
 	background-color: var(--bg-primary);
+	border: 1px solid var(--border-secondary);
 	border-radius: 50px;
 	padding: 5px;
-	box-shadow: 0 0 10px 0 var(--shadow);
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
 	z-index: 10;
-}
-
-.chat-box-bottom {
-	flex-direction: column;
-	background-color: var(--bg-primary);
-	padding: 15px 15px 5px 15px;
-	border-radius: 15px 15px 0 0;
-	border: 1px solid var(--border-secondary);
-}
-
-.chat-box-bottom-img-group {
-	flex-direction: row;
-	align-items: center;
-	justify-content: flex-start;
-	flex-wrap: wrap;
-	overflow: visible;
-	margin: -15px -15px 0 -15px;
-	padding: 5px;
-	padding-top: 0;
-}
-
-.chat-box-bottom-item {
-	position: relative;
-	overflow: visible;
-}
-
-.chat-box-bottom-content {
-	margin-top: 5px;
-	margin-right: 10px;
-	border: 1px solid var(--border-secondary);
-	border-radius: 10px;
-	padding: 5px;
-	flex-direction: row;
-	align-items: center;
-}
-
-.chat-box-bottom-img {
-	width: 25px;
-	height: 25px;
-	border-radius: 10px;
-}
-
-.chat-box-bottom-info {
-	padding-left: 5px;
-	width: 100px;
-	flex-direction: row;
-	flex-wrap: wrap;
-}
-
-.chat-box-bottom-name,
-.chat-box-bottom-size,
-.chat-box-bottom-type,
-.chat-box-bottom-uploadPercent {
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	font-size: 10px;
-	color: var(--text-secondary);
-}
-
-.chat-box-bottom-name {
-	font-size: 12px;
-	color: var(--text-primary);
-	width: 100%;
-}
-
-.chat-box-bottom-size,
-.chat-box-bottom-uploadPercent {
-	margin-left: 5px;
-}
-
-.chat-box-close-btn {
-	position: absolute;
-	top: 3px;
-	right: 5px;
-	background-color: #ff5555;
-	justify-content: center;
-	align-items: center;
-	border-radius: 100px;
-	width: 12px;
-	height: 12px;
-}
-
-.chat-box-chat-input {
-	min-height: 50px;
-	max-height: 200px;
-	width: 100%;
-}
-
-.chat-box-chat-input-placeholder {
-	color: var(--text-disabled);
-}
-
-.chat-box-keyboard-cover {
-	/* #ifdef APP-ANDROID */
-	margin-bottom: env(safe-area-inset-bottom);
-	/* #endif */
-	/* #ifndef APP-ANDROID */
-	padding-bottom: env(safe-area-inset-bottom);
-	/* #endif */
 }
 
 .chat-box-tip {
@@ -640,14 +1829,44 @@
 }
 
 /* #ifdef MP-WEIXIN */
-.chat-box-nav-bar {
-	padding-top: calc(var(--status-bar-height) + 35px);
+.chat-box {
+	height: 100%;
+	min-height: 0;
+}
+
+.chat-box-chat,
+.chat-box-scroll-view-box {
+	min-height: 0;
+}
+
+.chat-box-msg-list {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	margin-bottom: 0;
+}
+
+.chat-box-add-chat,
+.chat-box-scroll-to-bottom {
+	bottom: 10px;
 }
 /* #endif */
 
-/* #ifdef APP-HARMONY */
+/* #ifdef H5 || APP-ANDROID || APP-HARMONY || APP-IOS */
+.chat-box-chat,
+.chat-box-scroll-view-box {
+	min-height: 0;
+}
+
+.chat-box-msg-list {
+	margin-bottom: 0;
+}
+
+.chat-box-add-chat,
 .chat-box-scroll-to-bottom {
-	border: 1px solid var(--border-secondary);
+	bottom: 10px;
 }
 /* #endif */
 
@@ -660,14 +1879,6 @@
 		width: 100%;
 		max-width: 800px;
 		margin: 0 auto;
-	}
-	.chat-box-user-msg {
-		max-width: 90%;
-	}
-	.chat-box-bottom {
-		border-radius: 15px;
-		margin: 10px;
-		margin-top: 0;
 	}
 	.chat-box-tip {
 		display: block;
@@ -682,4 +1893,4 @@
 	}
 }
 /* #endif */
-</style> 
+</style>

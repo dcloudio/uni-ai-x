@@ -1,20 +1,23 @@
 {
 	"pages": [
-		// {
-		// 	"path" : "pages/test-cmark/test-cmark",
-		// 	"style" : 
-		// 	{
-		// 		"navigationBarTitleText" : "uni-cmark 测试"
-		// 	}
-		// },
 		{
 			"path" : "uni_modules/uni-ai-x/pages/index/index",
 			"style" : 
 			{
 				"navigationStyle" : "custom",
-				"navigationBarTitleText" : "uni-ai x"
+				"navigationBarTitleText" : "uni-ai x",
+				"disableScroll": true
 			}
 		},
+		{
+			"path": "uni_modules/uni-ai-x/pages/settings/settings",
+			"style": {
+				"navigationStyle": "custom",
+				"navigationBarTitleText": "设置",
+				"disableScroll": true
+			}
+		},
+		// #ifdef APP || WEB
 		{
 			"path" : "uni_modules/uni-ai-x/pages/common/webview/webview",
 			"style" : 
@@ -22,19 +25,47 @@
 				"navigationStyle" : "custom"
 			}
 		},
+		// #endif
+		// #ifndef MP-WEIXIN
 		{
 			"path" : "uni_modules/uni-ai-x/pages/select-text/select-text",
 			"style" : 
 			{
 				"navigationBarTitleText" : "选择文本"
 			}
+		},
+		// #endif
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		{
+			"path" : "uni_modules/uni-upgrade-center-app/pages/uni-app-x/upgrade-popup",
+			"style" : {
+				"navigationBarTitleText" : ""
+			}
+		}
+		// #endif
+	],
+	// #ifdef MP-WEIXIN
+	"subPackages": [
+		{
+			"root": "uni_modules/uni-ai-x/pages/select-text",
+			"pages": [
+				{
+					"path": "select-text",
+					"style": {
+						"navigationBarTitleText": "选择文本"
+					}
+				}
+			]
 		}
 	],
+	// #endif
 	"globalStyle": {
-		"navigationBarTextStyle": "black",
+		"navigationBarTextStyle": "@navigationBarTextStyle",
 		"navigationBarTitleText": "uni-app x",
-		"navigationBarBackgroundColor": "#F8F8F8",
-		"backgroundColor": "#F8F8F8"
+		"navigationBarBackgroundColor": "@navigationBarBackgroundColor",
+		"backgroundColorContent": "@backgroundColorContent",
+		"backgroundColor": "@backgroundColor",
+		"backgroundTextStyle": "@backgroundTextStyle"
 	},
 	"uniIdRouter": {}
 }

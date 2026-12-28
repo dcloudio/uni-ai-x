@@ -1,0 +1,31 @@
+import type { Ref } from 'vue'
+// #ifdef APP-HARMONY
+import { onReuse, nextTick } from 'vue'
+// #endif
+
+// Keep the native scroll-view alive while preventing one recycled row from
+// inheriting the horizontal position of a different row.
+export function useHorizontalScrollReuse(scroll: Ref<UniElement | null>, identity: () => string): (event: UniScrollEvent) => void {
+	// #ifdef APP-HARMONY
+	let offset = 0
+	let scrolledIdentity = ''
+	onReuse(() => {
+		if (offset == 0) return
+		nextTick(() => {
+			if (offset == 0 || scrolledIdentity == identity()) return
+			const element = scroll.value
+			if (element == null) return
+			offset = 0
+			element.scrollLeft = 0
+		})
+	})
+	// #endif
+	return (event: UniScrollEvent) => {
+		// #ifdef APP-HARMONY
+		const reportedOffset = event.detail.scrollLeft
+		const nextOffset = Math.abs(reportedOffset) < 0.5 ? 0 : reportedOffset
+		if (offset == 0 && nextOffset != 0) scrolledIdentity = identity()
+		offset = nextOffset
+		// #endif
+	}
+}

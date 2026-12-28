@@ -5,7 +5,7 @@
   "description": "本插件支持基于 TextMate 语法规则（如 javascript.tmLanguage.json）的代码高亮渲染。",
   "keywords": [
     "uni-highlight"
-],
+  ],
   "repository": "",
   "engines": {
     "HBuilderX": "^3.6.8",
@@ -33,7 +33,8 @@
     "npmurl": "",
     "darkmode": "√",
     "i18n": "√",
-    "widescreen": "√"
+    "widescreen": "√",
+    "vapor": "-"
   },
   "uni_modules": {
     "dependencies": [],
@@ -83,9 +84,9 @@
             "chrome": "√"
           },
           "app": {
-            "android": "-",
-            "ios": "-",
-            "harmony": "-"
+            "android": "√",
+            "ios": "√",
+            "harmony": "√"
           },
           "mp": {
             "weixin": "√"

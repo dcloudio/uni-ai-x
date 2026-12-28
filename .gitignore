@@ -6,6 +6,7 @@ uni_modules.config.json
 .DS_Store
 node_modules
 /unpackage/
+/scripts/.mp-weixin-mode.json
 uniCloud-alipay/database/newQuery.jql
 package-lock.json
 *.yaml
@@ -19,5 +20,22 @@ logs
 /uni_modules/uni-ai-x/static/app-harmony/html/
 !*/.gitkeep
 platformConfig.json
-package.json
-!/uni_modules/uni-ai-x/uniCloud/cloudfunctions/uni-ai-openclaw/package.json
+
+# uni-agent 调试产物目录：截图、临时验证素材等统一放这里，不要散落到项目根目录
+/uni-agent-artifacts/*
+!/uni-agent-artifacts/.gitkeep
+selfIdentity.plist
+
+# uni-ai-md 原生桥接层构建准备与产物（源码与脚本入库，产物不入库）
+/native/include/
+/native/prebuilt/
+/native/build/
+
+# Local performance captures: screenshots, frame statistics and experiment snapshots.
+/tests/performance/
+
+# 本地独立缺陷复现工程及其诊断数据。
+/bug-project/
+
+# Keep local benchmark pages, scripts, reports and raw data together under
+# tests/performance/<date>-<topic>/ instead of adding them to production folders.

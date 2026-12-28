@@ -1,0 +1,63 @@
+<template>
+	<rich-text :disable-split-screen-render="true" :user-select="true" class="uni-ai-md-html-block" :style="richTextStyle"
+		:nodes="nodes" mode="native" @itemclick="onItemClick"></rich-text>
+</template>
+
+<script lang="uts" setup>
+	import { uiTheme } from '@/uni_modules/uni-ai-x/sdk'
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	import { prepareUniAiMdHtml } from '@/uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts'
+	// #endif
+	import { openWebLink } from '@/uni_modules/uni-ai-x/sdk/open-web-link.uts'
+	import { citationNumber } from '@/uni_modules/uni-ai-x/sdk/search-citations.uts'
+	const emit = defineEmits<{ 'citation': [id: number], 'footnote': [href: string] }>()
+
+	type UniAiMdHtmlProps = {
+		html?: string
+		isComplete?: boolean
+	}
+
+	const props = withDefaults(defineProps<UniAiMdHtmlProps>(), {
+		html: '',
+		isComplete: false
+	})
+
+	// Android/iOS/Harmony receive styled HTML from the presentation layer.
+	const nodes = computed<string>(() => {
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+		return props.html
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+		if (props.html.length == 0) return ''
+		return prepareUniAiMdHtml(props.html, props.isComplete, uiTheme.value)
+		// #endif
+	})
+
+	const richTextStyle = computed<string>(() => {
+		const textColor = uiTheme.value == 'dark' ? '#f3f4f6' : '#1b1c24'
+		const backgroundColor = uiTheme.value == 'dark' ? '#25282c' : '#ffffff'
+		return 'width:100%;font-size:17px;line-height:28px;color:' + textColor
+			+ ';background-color:' + backgroundColor + ';'
+	})
+
+	function onItemClick(e: UniRichTextItemClickEvent) {
+		if (e.detail.href != null && e.detail.href!.length > 0) {
+			const href = e.detail.href!
+			if (href.startsWith('#uni-ai-footnote-')) { emit('footnote', href); return }
+			const id = citationNumber(href)
+			if (id > 0) emit('citation', id)
+			else openWebLink(href)
+			return
+		}
+		if (e.detail.src != null && e.detail.src!.length > 0) {
+			uni.previewImage({ urls: [e.detail.src!] as string[] })
+		}
+	}
+</script>
+
+<style lang="scss">
+	.uni-ai-md-html-block {
+		width: 100%;
+		margin: 0;
+	}
+</style>

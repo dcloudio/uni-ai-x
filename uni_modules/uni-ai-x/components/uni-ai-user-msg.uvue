@@ -1,0 +1,274 @@
+<template>
+	<view class="user-msg uni-theme-root" :class="uiTheme == 'dark' ? 'user-msg-dark' : 'user-msg-light'">
+		<view class="user-msg-bubble" :class="expanded ? 'user-msg-bubble-expanded' : ''">
+			<view class="user-msg-body">
+				<text class="user-msg-text" :max-lines="expanded ? -1 : collapsedLines" flatten>{{msg.body}}</text>
+				<text v-if="needsMeasure" :id="measureId" ref="measureRef" class="user-msg-text user-msg-measure">{{msg.body}}</text>
+			</view>
+			<view v-if="showToggle" class="user-msg-toggle" @click.stop="expanded = !expanded">
+				<view class="user-msg-toggle-icon"><uni-ai-icon :name="expanded ? 'chevron-up-outline' : 'chevron-down-outline'" size="16" color="var(--text-secondary)" /></view>
+			</view>
+		</view>
+		<text v-for="file in documentFiles" :key="file.id" class="user-file-name">{{file.name}}</text>
+		<view class="user-msg-img-group" v-if="msg.img_url_list != null">
+			<image class="user-msg-img" v-for="(img, index) in msg.img_url_list" @click="previewImage(index)" :key="index" :src="img" mode="aspectFill"></image>
+		</view>
+	</view>
+</template>
+
+<script lang="uts" setup>
+	import { MsgItem, uiTheme } from '@/uni_modules/uni-ai-x/sdk'
+	// #ifdef APP-HARMONY
+	import { onReuse } from 'vue'
+	import { mathWindowWidth } from '@/uni_modules/uni-ai-x/sdk/math-presentation.uts'
+	import { getAiWindowInfo } from '@/uni_modules/uni-ai-x/sdk/window-info.uts'
+	import { readUserMessageOverflow, cacheUserMessageOverflow } from '@/uni_modules/uni-ai-x/sdk/user-message-layout.uts'
+	// #endif
+	import { DocumentAttachment } from '@/uni_modules/uni-ai-x/types.uts'
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+
+	type UniAiUserMsgProps = {
+		msg: MsgItem
+	}
+	const props = defineProps<UniAiUserMsgProps>()
+	const collapsedLines = 8
+	const textLineHeight = 26
+	const expanded = ref(false)
+	// #ifdef APP-HARMONY
+	function measureWindowWidth(): number {
+		return mathWindowWidth.value > 0 ? mathWindowWidth.value : getAiWindowInfo().windowWidth
+	}
+	const initialOverflow = readUserMessageOverflow(props.msg._id, props.msg.body, measureWindowWidth())
+	const showToggle = ref(initialOverflow ?? false)
+	const needsMeasure = ref(initialOverflow == null)
+	const measureId = computed<string>(() => 'user-msg-measure-' + props.msg._id)
+	// #endif
+	// #ifndef APP-HARMONY
+	const showToggle = ref(false)
+	const needsMeasure = true
+	const measureId = 'user-msg-measure-' + props.msg._id
+	// #endif
+	const measureRef = ref<UniElement | null>(null)
+	let disposed = false
+	// #ifdef WEB
+	let resizeObserver: ResizeObserver | null = null
+	// #endif
+	// #ifndef WEB
+	let resizeObserver: UniResizeObserver | null = null
+	// #endif
+
+	// #ifndef APP-HARMONY
+	function checkOverflow() {
+		if (disposed) return
+		const measure = getMeasureElement()
+		if (measure == null) return
+		showToggle.value = measure.getBoundingClientRect().height > collapsedLines * textLineHeight + 1
+	}
+	// #endif
+	function getMeasureElement(): UniElement | null {
+		// Native list recycling can leave a non-null ref whose element is detached.
+		// #ifdef WEB
+		return measureRef.value
+		// #endif
+		// #ifdef APP-HARMONY
+		return uni.getElementById(measureId.value)
+		// #endif
+		// #ifndef WEB || APP-HARMONY
+		return uni.getElementById(measureId)
+		// #endif
+	}
+
+	// #ifdef APP-HARMONY
+	let measureVersion = 0
+	let measureTimer = 0
+	let previousId = props.msg._id
+	let previousBody = props.msg.body
+
+	function cancelOverflowMeasure() {
+		measureVersion += 1
+		if (measureTimer != 0) clearTimeout(measureTimer)
+		measureTimer = 0
+		resizeObserver?.disconnect()
+		resizeObserver = null
+	}
+
+	function prepareOverflow() {
+		cancelOverflowMeasure()
+		const version = measureVersion
+		const id = props.msg._id
+		const body = props.msg.body
+		const width = measureWindowWidth()
+		const cached = readUserMessageOverflow(id, body, width)
+		showToggle.value = cached ?? false
+		needsMeasure.value = cached == null
+		if (cached != null) return
+		const current = (): boolean => !disposed && version == measureVersion && props.msg._id == id && props.msg.body == body && measureWindowWidth() == width
+		nextTick(() => {
+			if (!current()) return
+			const measure = getMeasureElement()
+			if (measure == null) return
+			const complete = (measuredWidth: number, height: number) => {
+				if (!current() || measuredWidth <= 0 || height <= 0) return
+				const overflow = height > collapsedLines * textLineHeight + 1
+				cacheUserMessageOverflow(id, body, width, overflow)
+				showToggle.value = overflow
+				needsMeasure.value = false
+				cancelOverflowMeasure()
+			}
+			resizeObserver = new UniResizeObserver((entries: UniResizeObserverEntry[]) => {
+				if (entries.length > 0) complete(entries[0].contentRect.width, entries[0].contentRect.height)
+			})
+			resizeObserver!.observe(measure)
+			// Some native layouts do not report their initial size immediately.
+			if (current()) measureTimer = setTimeout(() => {
+				measureTimer = 0
+				if (!current()) return
+				const rect = measure.getBoundingClientRect()
+				complete(rect.width, rect.height)
+			}, 120)
+		})
+	}
+
+	onMounted(() => { if (needsMeasure.value) prepareOverflow() })
+	onReuse(() => {
+		if (!needsMeasure.value) return
+		nextTick(() => {
+			if (!disposed && needsMeasure.value) prepareOverflow()
+		})
+	})
+	watch(() => [props.msg._id, props.msg.body, mathWindowWidth.value.toString()], () => {
+		if (previousId != props.msg._id || previousBody != props.msg.body) expanded.value = false
+		previousId = props.msg._id
+		previousBody = props.msg.body
+		prepareOverflow()
+	})
+	// #endif
+	// #ifndef APP-HARMONY
+	onMounted(() => {
+		nextTick(() => {
+			if (disposed) return
+			checkOverflow()
+			const measure = getMeasureElement()
+			if (measure == null) return
+			// #ifdef WEB
+			resizeObserver = new ResizeObserver(() => { checkOverflow() })
+			// #endif
+			// #ifndef WEB
+			resizeObserver = new UniResizeObserver((_entries: UniResizeObserverEntry[]) => { checkOverflow() })
+			// #endif
+			resizeObserver!.observe(measure)
+		})
+	})
+	// #endif
+	onBeforeUnmount(() => {
+		disposed = true
+		// #ifdef APP-HARMONY
+		cancelOverflowMeasure()
+		// #endif
+		// #ifndef APP-HARMONY
+		resizeObserver?.disconnect()
+		resizeObserver = null
+		// #endif
+	})
+	// #ifndef APP-HARMONY
+	watch(() => props.msg.body, () => {
+		expanded.value = false
+		nextTick(() => { checkOverflow() })
+	})
+	// #endif
+	const documentFiles = computed<DocumentAttachment[]>(() => props.msg.file_list ?? [])
+	function previewImage(index: number) {
+		if (props.msg.img_url_list == null) return
+		uni.previewImage({
+			urls: props.msg.img_url_list!,
+			current: index
+		})
+	}
+</script>
+
+<style lang="scss">
+@import '@/uni_modules/uni-ai-x/static/css/variables.scss';
+
+.user-msg {
+	align-items: flex-end;
+	padding: 18px 14px 10px;
+}
+.user-msg.user-msg-light {
+	--user-msg-bg: #edf3ff;
+	--text-primary: #1b1c24;
+	--text-secondary: #666666;
+	--bg-primary: #ffffff;
+}
+.user-msg.user-msg-dark {
+	--user-msg-bg: #414158;
+	--text-primary: #ffffff;
+	--text-secondary: #e0e0e0;
+	--bg-primary: #25282c;
+}
+.user-file-name { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+
+.user-msg-bubble {
+	position: relative;
+	max-width: 590rpx;
+	padding: 10px 16px;
+	border-radius: 18px 18px 5px 18px;
+	background-color: var(--user-msg-bg);
+}
+
+.user-msg-bubble-expanded { padding-bottom: 44px; }
+
+.user-msg-body {
+	position: relative;
+}
+
+.user-msg-text {
+	font-size: 17px;
+	line-height: 26px;
+	color: var(--text-primary);
+	/* #ifdef WEB */
+	user-select: text;
+	/* #endif */
+}
+
+.user-msg-measure {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.user-msg-toggle {
+	position: absolute;
+	right: 10px;
+	bottom: 4px;
+	width: 40px;
+	height: 40px;
+	align-items: center;
+	justify-content: center;
+}
+
+.user-msg-toggle-icon { width: 30px; height: 22px; border-radius: 11px; background-color: var(--bg-primary); align-items: center; justify-content: center; }
+
+.user-msg-img-group {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin: 5px;
+}
+
+.user-msg-img {
+	width: 20px;
+	height: 20px;
+	margin: 5px;
+	border-radius: 3px;
+}
+
+/* #ifdef H5 */
+@media screen and (min-device-width:960px){
+	.user-msg {
+		max-width: 90%;
+	}
+}
+/* #endif */
+</style>

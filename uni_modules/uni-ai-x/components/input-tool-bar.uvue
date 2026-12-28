@@ -1,113 +1,92 @@
 <template>
-    <view class="input-tool-bar" :class="[`ui-theme-${uiTheme}`]">
-        <view class="input-tool-bar-btn" :class="currentLLMModel.thinking == true ? 'input-tool-bar-btn-active' : ''" @click="setThinking">
-            <uni-ai-icon code="e639" :color="isOpenClaw ? '#aaa' : (currentLLMModel.thinking != null ? '#3c76e4': !hasDeepseekR1Model ? '#aaa' : '#666')"></uni-ai-icon>
-            <text class="input-tool-bar-text" :class="[(currentLLMModel.thinking ?? false) ? 'input-tool-bar-text-active' : '', isOpenClaw ? 'input-tool-bar-text-disable' : (!hasDeepseekR1Model ? 'input-tool-bar-text-disable' : '')]">深度思考 (R1)</text>
-        </view>
-        <view class="input-tool-bar-btn input-tool-bar-search" :class="[!canWebSearch ? 'input-tool-bar-btn-disable' : '', webSearch ? 'input-tool-bar-btn-active' : '']" @click="setWebSearch">
-            <uni-ai-icon code="e797" :color="webSearch ? '#3c76e4': !canWebSearch ? '#aaa' : '#666'"></uni-ai-icon>
-            <text class="input-tool-bar-text" :class="[!canWebSearch ? 'input-tool-bar-text-disable' : '', webSearch ? 'input-tool-bar-text-active' : '']">联网搜索</text>
-        </view>
-				
-        <uni-icons v-if="canParseImg" @click="uploadImage" class="input-tool-bar-upload-image-btn" type="plusempty" size="25" color="var(--text-secondary)"></uni-icons>
-        <view v-if="aiState == 'processing'" class="input-tool-bar-stop input-tool-bar-stop-active" @click="stop">
-            <uni-ai-icon code="e691" color="#FFF" size="14"></uni-ai-icon>
-        </view>
-        <view v-else class="input-tool-bar-send" @click="send" :class="inputContent.length > 0 && allUploaded ? 'input-tool-bar-send-active' : ''"
+	<view class="input-tool-bar uni-theme-root">
+        <view class="composer-modes">
+		<view v-if="canThinking" class="input-tool-bar-btn" :class="[thinkingActive ? 'input-tool-bar-btn-active' : '', !canThinking ? 'input-tool-bar-btn-disable' : '']" @click="setThinking"
 					<!-- #ifdef WEB -->
-					:title="allUploaded ? '发送' : '请等待图片上传完成'"
+					:title="thinkingTitle"
 					<!-- #endif -->
 				>
-            <uni-ai-icon code="e627" color="#FFF" size="20"></uni-ai-icon>
+            <uni-ai-icon name="think-outline" size="17" :color="!canThinking ? 'var(--text-disabled)' : (thinkingActive ? '#3c76e4' : 'var(--text-primary)')" />
+            <text class="input-tool-bar-text" :class="[thinkingActive ? 'input-tool-bar-text-active' : '', !canThinking ? 'input-tool-bar-text-disable' : '']">{{tr('深度思考', 'Think')}}</text>
+		</view>
+			<view v-if="capabilities.webSearch" class="input-tool-bar-btn input-tool-bar-search" :class="[webSearch ? 'input-tool-bar-btn-active' : '']" @click="setWebSearch">
+            <uni-ai-icon name="globe-outline" size="17" :color="webSearch ? '#3c76e4' : 'var(--text-primary)'" />
+            <text class="input-tool-bar-text" :class="[webSearch ? 'input-tool-bar-text-active' : '']">{{tr('联网搜索', 'Search web')}}</text>
+			</view>
+        </view>
+        <view class="composer-actions">
+            <view v-if="canAttach" class="composer-toggle" @click="toggleAttachments"><uni-ai-icon :name="composerState.attachments ? 'close-circle-outline' : 'plus-circle-outline'" size="26" color="var(--text-primary)" /></view>
+            <view v-if="capabilities.speechInput" class="composer-toggle" @click="toggleVoice"><uni-ai-icon :name="composerState.voice ? 'keyboard-outline' : 'voice-outline'" size="26" color="var(--text-primary)" /></view>
+		<view v-if="aiState == 'processing'" class="input-tool-bar-stop input-tool-bar-stop-active"
+			@click="stop">
+            <uni-ai-icon name="stop-fill" color="#FFF" size="14" />
+        </view>
+		<view v-else-if="inputContent.length > 0 || (uniAi.currentChat?.draftFiles?.length ?? 0) > 0 || uniAi.imgList.length > 0" class="input-tool-bar-send" @click="send" :class="inputContent.length > 0 && allUploaded ? 'input-tool-bar-send-active' : ''"
+					<!-- #ifdef WEB -->
+					:title="allUploaded ? tr('发送', 'Send') : tr('请等待附件就绪，或移除失败附件', 'Wait for attachments or remove failed files')"
+					<!-- #endif -->
+				>
+            <uni-ai-icon name="send-outline" color="#FFF" size="20" />
+        </view>
         </view>
     </view>
 </template>
 <script lang="uts" setup>
-import uniAi, { uiTheme, MsgItem, isCustomProvider } from '@/uni_modules/uni-ai-x/sdk';
-import {llmModelMap, providerNameList, type LLMModel} from '../config';
-import { ImgItem } from '@/uni_modules/uni-ai-x/types.uts';
-const canWebSearchLLmList: string[] = [];
-const canThinkingLLmList: string[] = [];
-let hasDeepseekR1Model = ref<boolean>(false);
-let hasDoubaoSeed16Model = ref<boolean>(false);
-llmModelMap.forEach((provider,providerName) => {
-    provider.models.forEach(model => {
-        if (model.webSearch == true) {
-            canWebSearchLLmList.push(providerName + ' - ' + model.name);
-        }
-        if (model.thinking == true) {
-            canThinkingLLmList.push(providerName + ' - ' + model.name);
-        }
-        if (model.name == 'deepseek-r1') {
-            hasDeepseekR1Model.value = true;
-        }
-        if (model.name == 'doubao-seed-1.6') {
-            hasDoubaoSeed16Model.value = true;
-        }
-    });
-});
+import { composerState } from '@/uni_modules/uni-ai-x/sdk/composer-state.uts'
+	import uniAiIcon from '@/uni_modules/uni-ai-x/components/uni-ai-icon/uni-ai-icon.uvue'
+import uniAi from '@/uni_modules/uni-ai-x/sdk';
+import { tr } from '@/uni_modules/uni-ai-x/sdk/locale.uts'
+import {llmModelMap} from '../config';
+import { documentDrafts } from '@/uni_modules/uni-ai-x/sdk/document-drafts.uts'
+import { getModelCapabilities } from '@/uni_modules/uni-ai-x/sdk/model-capabilities.uts'
+
+const capabilities = computed(() => getModelCapabilities(uniAi.llm.provider, uniAi.llm.model))
+const canAttach = computed<boolean>(() => capabilities.value.images || capabilities.value.documents)
+watch(() => [canAttach.value, capabilities.value.speechInput, capabilities.value.webSearch], () => {
+    if (!canAttach.value) composerState.attachments = false
+    if (!capabilities.value.speechInput) composerState.voice = false
+    if (!capabilities.value.webSearch) uniAi.llm.webSearch = false
+}, { immediate: true })
 
 const isOpenClaw = computed<boolean>(() => {
-    return isCustomProvider(uniAi.llm.provider);
+    return uniAi.llm.provider == 'openClaw';
 });
 
 
 const aiState = computed<string>(() => {
-    let state = uniAi.currentChat?.state ?? 'none';
-    if (state != 'processing' && uniAi.lastAiMsg?.rendered == false) {
-        state = 'processing'
-    }
-    return state
-
+    return uniAi.currentChat?.state ?? 'none'
 });
 
-const inputContent = ref<string>(uniAi.currentChat?.inputContent ?? '')
-
-watch(inputContent, (newValue: string) => {
-    if (uniAi.currentChat != null) {
-        uniAi.currentChat!.inputContent = newValue
+const inputContent = computed<string>({
+    get: (): string => {
+        return uniAi.currentChat?.inputContent ?? ''
+    },
+    set: (value: string) => {
+        if (uniAi.currentChat != null) {
+            uniAi.currentChat!.inputContent = value
+        }
     }
 })
 
-watch((): string => {
-    return uniAi.currentChat?.inputContent ?? ''
-}, (newValue: string) => {
-    inputContent.value = newValue
+let unavailableModelWarned = false
+watch((): string => uniAi.llm.provider + '/' + uniAi.llm.model, (): void => {
+    const providerConfig = llmModelMap.get(uniAi.llm.provider)
+    const matched = providerConfig?.models.find(m => m.modelId == uniAi.llm.model)
+    if (providerConfig != null && matched != null) {
+        unavailableModelWarned = false
+        return
+    }
+    if (unavailableModelWarned) return
+    unavailableModelWarned = true
+    uni.showModal({
+        title: tr('当前模型不可用', 'Model unavailable'),
+        content: tr('当前模型「', 'The model "') + uniAi.llm.model + tr('」不可用，请到系统设置中重新选择模型', '" is unavailable. Choose another model in Settings.'),
+        showCancel: false
+    })
 })
-
-const canParseImg = computed<boolean>(() => {
-    return true// currentLLMModel.value.canParseImg ?? false;
-});
-
-const llmModel = computed<string>(() => {
-    return uniAi.llm.model
-});
-
-const currentLLMModel = computed<LLMModel>(() => {
-    const provider = uniAi.llm.provider
-    const model = uniAi.llm.model
-		const currentProviderInfo = llmModelMap.get(provider)
-		if (currentProviderInfo == null) {
-			uni.showModal({
-				content: 'provider：' + provider + ' 不可用，请到系统设置中切换为其他 provider',
-				showCancel: false
-			});
-			console.error('provider：' + provider + ' 不可用，请到系统设置中切换为其他 provider')
-		}
-    const currentLLMModel = currentProviderInfo!.models.find(m => m.name == model) as LLMModel;
-    return currentLLMModel
-});
 
 const webSearch = computed<boolean>(() => {
     return uniAi.llm.webSearch as boolean;
-});
-
-const canWebSearch = computed<boolean>(() => {
-    const canWebSearch = currentLLMModel.value.webSearch ?? false;
-    if (!canWebSearch) {
-        uniAi.llm.webSearch = false;
-    }
-    return canWebSearch
 });
 
 const stop = async () => {
@@ -117,141 +96,78 @@ const stop = async () => {
 };
 
 const allUploaded = computed<boolean>(() => {
-    return uniAi.imgList.every(img => img.uploadPercent == 100);
+    return uniAi.imgList.every(img => img.uploadPercent == 100) && !documentDrafts.pending.some((item) => item.chatId == uniAi.currentChat?.id);
 });
 
 const send = async () => {
-    if (inputContent.value.length == 0) {
-        return;
-    }
+    if (inputContent.value.trim().length == 0 && (uniAi.currentChat?.draftFiles?.length ?? 0) == 0 && uniAi.imgList.length == 0) return
     if (!allUploaded.value) {
         uni.showToast({
-            title: '请等待图片上传完成',
+            title: tr('请等待附件就绪，或移除失败附件', 'Wait for attachments or remove failed files'),
             duration: 3000,
             icon: 'none'
         });
         return;
     }
-    uniAi.sendMsg(inputContent.value)
+    const content = inputContent.value.trim().length > 0 ? inputContent.value : tr('请分析附件内容。', 'Analyze the attached files.')
+    uniAi.sendMsg(content)
     inputContent.value = '';
 };
 
 const canThinking = computed<boolean>(() => {
-    return currentLLMModel.value.thinking ?? false;
+    return capabilities.value.thinking;
 });
+
+// 深度思考当前是否开启：模型支持思考，且用户未显式关闭（未设置时默认开启）
+const thinkingActive = computed<boolean>(() => {
+    return canThinking.value && (uniAi.llm.thinking ?? true);
+});
+
+// Web 端 hover 提示：不支持时提示不可操作，支持时提示切换动作
+const thinkingTitle = computed<string>(() => {
+    if (!canThinking.value) {
+        return tr('当前模型不支持操作', 'This model does not support this')
+    }
+    return thinkingActive.value ? tr('关闭深度思考', 'Turn off thinking') : tr('开启深度思考', 'Turn on thinking')
+});
+
 const setThinking = () => {
     if (isOpenClaw.value) {
         uni.showToast({
-            title: uniAi.llm.provider + '不支持深度思考',
+            title: uniAi.llm.provider + tr('不支持深度思考', ' does not support thinking'),
             icon: 'none'
         });
         return
     }
-    if (!hasDeepseekR1Model.value) {
+    if (!canThinking.value) {
         uni.showToast({
-            title: '请在 config.json 中配置 deepseek-r1 模型',
+            title: tr('当前模型不支持深度思考', 'This model does not support thinking'),
             duration: 3000,
             icon: 'none'
         });
-    } else {
-        uniAi.llm.model = canThinking.value ? "deepseek-v3" : "deepseek-r1"
+        return
     }
+    const enabled = !thinkingActive.value
+    uniAi.llm.thinking = enabled
 };
 
 const setWebSearch = () => {
-    if (canWebSearch.value) {
-        uniAi.llm.webSearch = !webSearch.value;
-    } else {
-        const title: string = canWebSearchLLmList.length > 0 ? `仅${canWebSearchLLmList.join('、')}模型支持联网搜索` : '当前模型不支持联网搜索';
-        uni.showToast({
-            title,
-            duration: 3000,
-            icon: 'none'
-        });
-    }
+    if (!capabilities.value.webSearch) return
+    uniAi.llm.webSearch = !webSearch.value;
 };
 
-function uploadImage() {
-    // 判断当前大语言模型是否支持，如果不支持提示切换
-    if (currentLLMModel.value?.image != true) {
-        if (hasDoubaoSeed16Model.value) {
-            uni.showModal({
-                title: '提示',
-                content: '当前模型不支持图片理解，是否切换到 doubao-seed-1.6 模型？',
-                success: (res) => {
-                    if (res.confirm) {
-                        uniAi.llm.model = 'doubao-seed-1.6';
-                        uploadImage();
-                    }
-                }
-            });
-            return;
-        } else {
-            uni.showToast({
-                title: '请在 config.json 中配置支持图片理解的模型',
-                duration: 3000,
-                icon: 'none'
-            });
-            return;
-        }
-    }
-
-    if (uniAi.imgList.length >= 9) {
-        uni.showToast({
-            title: '最多上传9张图片',
-            duration: 3000,
-            icon: 'none'
-        });
-        return;
-    }
-	
-    uniCloud.chooseAndUploadFile({
-        sourceType: ['album','camera'],
-        count: 9 - uniAi.imgList.length,
-        sizeType: ['compressed'],
-        type: 'image',
-        onChooseFile(res: UniCloudChooseAndUploadFileResult) {
-            // console.log(res)
-            const imgList: ImgItem[] = res.tempFiles.map<ImgItem>((file: UniCloudChooseAndUploadFileItem): ImgItem=> {
-                return {
-                    path: file.path,
-                    name: file.name,
-                    size: '0B',
-                    type: 'image',
-                    uploadPercent: 0
-                }
-            });
-            uniAi.imgList.push(...imgList);
-        },
-        onUploadProgress(res: UniCloudChooseAndUploadFileProgressEvent) {
-            // 根据 tempFilePath 找到对应的 index
-            const index = uniAi.imgList.findIndex(img => img.path == res.tempFilePath);
-            if (index != -1) {
-                const currentImg = uniAi.imgList[index]!;
-                currentImg.size = res.total > 1024 ? Math.floor(res.total / 1024) + 'KB' : Math.floor(res.total / 1024) + 'B';
-                currentImg.uploadPercent = Math.floor(res.loaded / res.total * 100);
-            } else {
-                // console.error('上传图片进度设置失败，tempFilePath 不存在', res.tempFilePath, uniAi.imgList.length)
-            }
-        }
-    }).then((res: UniCloudChooseAndUploadFileResult) => {
-        // console.log('上传图片完成', res)
-        res.tempFiles.forEach((file: UniCloudChooseAndUploadFileItem) => {
-            // console.log(file)
-            const index = uniAi.imgList.findIndex(img => img.path == file.path);
-            if (index != -1) {
-                uniCloud.getTempFileURL({
-                    fileList: [file.url!],
-                }).then((res: UniCloudGetTempFileURLResult) => {
-                    // console.log(res.fileList[0].tempFileURL)
-                    uniAi.imgList[index]!.path = res.fileList[0].tempFileURL;
-                })
-            }
-        })
-    })
-		.catch((error)=>{
-			console.error('chooseAndUploadFile error', error)
-		})
+function toggleAttachments() {
+    if (!canAttach.value) return
+    if (composerState.voicePhase != 'idle') return
+    composerState.attachments = !composerState.attachments
+    uni.getElementById('chat-input-textarea')?.blur()
+}
+function toggleVoice() {
+    if (!capabilities.value.speechInput) return
+    if (composerState.voicePhase != 'idle') return
+    composerState.voice = !composerState.voice
+    composerState.attachments = false
+    uni.getElementById('chat-input-textarea')?.blur()
 }
 
 onMounted(() => {
@@ -267,40 +183,44 @@ onMounted(() => {
     })
     // #endif
 });
+
 </script>
 <style lang="scss">
 @import '@/uni_modules/uni-ai-x/static/css/variables.scss';
-.ui-theme-light {
-    --input-btn-active-bg: #dbeafe;
-    --input-btn-bg: #f3f4f6;
-}
-.ui-theme-dark {
-    --input-btn-active-bg: #3d434b;
-    --input-btn-bg: #3d434b;
-}
 
 .input-tool-bar {
     flex-direction: row;
     align-items: center;
-    padding: 5px 0;
+    padding: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
 }
 
 .input-tool-bar-btn {
     flex-direction: row;
     align-items: center;
-    padding: 5px 10px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-secondary);
+    flex-shrink: 0;
     border-radius: 30px;
-    margin-right: 5px;
-    background-color: var(--input-btn-bg);
+    margin-right: 8px;
+    background-color: var(--bg-primary);
 }
 
 .input-tool-bar-btn-active {
     background-color: var(--input-btn-active-bg);
 }
 
+.input-tool-bar-btn-disable {
+    /* #ifdef WEB */
+    cursor: not-allowed;
+    /* #endif */
+}
+
 .input-tool-bar-text {
-    font-size: 12px;
-    color: var(--text-secondary);
+    font-size: 14px;
+    color: var(--text-primary);
     margin-left: 3px;
 }
 
@@ -313,14 +233,17 @@ onMounted(() => {
 }
 
 .input-tool-bar-search {
-    margin-right: auto;
+    margin-right: 0;
 }
 
 .input-tool-bar-stop,
 .input-tool-bar-send {
-    background-color: var(--accent-secondary);
-    width: 30px;
-    height: 30px;
+    background-color: var(--input-btn-active-bg);
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+    margin-left: 4px;
+    margin-right: 4px;
     justify-content: center;
     align-items: center;
     border-radius: 100px;
@@ -331,7 +254,11 @@ onMounted(() => {
     background-color: var(--accent-primary);
 }
 
-.input-tool-bar-upload-image-btn {
-    margin-right: 15px;
+.composer-toggle {
+    width: 34px; height: 34px; align-items: center; justify-content: center; flex-shrink: 0;
 }
+
+.composer-modes { flex-direction: row; align-items: center; flex-shrink: 0; min-height: 36px; }
+.composer-actions { flex-direction: row; align-items: center; justify-content: flex-end; margin-left: auto; flex-shrink: 0; min-height: 36px; }
+
 </style>

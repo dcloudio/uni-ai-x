@@ -1,0 +1,317 @@
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+import { UniAiMdHtmlStreamAdapter, UniAiMdHtmlRenderBlock } from '../utssdk/worker/uni-ai-md-html.uts'
+import { nativeRenderBlock } from '../utssdk/worker/native-presentation.uts'
+import type { AiWorkerOp } from '../utssdk/worker/interface.uts'
+import type { MarkdownTextRenderBlock, CodePresentationLine } from '../utssdk/worker/native-presentation.uts'
+import { prepareCodeBlocks, buildCodeHtmlPatch } from '../utssdk/worker/code-presentation.uts'
+import { releaseCodeHighlightSessions, closeCodeHighlightWorker } from '../utssdk/worker/code-highlight.uts'
+// #ifdef APP-HARMONY
+import { setCodeHighlightGrammarRoot } from '../utssdk/worker/code-highlight.uts'
+import { prepareHarmonyPresentationSvg } from '../utssdk/worker/snapshot-files-harmony.uts'
+// #endif
+import { prepareTablePresentation } from '../utssdk/worker/table-presentation.uts'
+import { markdownFootnotes, linkMarkdownFootnotes, linkSearchCitations } from '../utssdk/worker/presentation-links.uts'
+import { prepareMathSourceLayout } from '../utssdk/worker/math-layout.uts'
+import { prepareUniAiMdHtml } from '../utssdk/worker/markdown-html.uts'
+
+const FIRST_PRESENTATION_DELAY = 64
+// #ifdef APP-IOS
+const STREAM_PRESENTATION_INTERVAL = 64
+// #endif
+// #ifndef APP-IOS
+const STREAM_PRESENTATION_INTERVAL = 288
+// #endif
+
+// #ifdef APP-HARMONY
+type RawBlockSignature = {
+	source: UniAiMdHtmlRenderBlock
+	html: string
+	finalizesBlock: boolean
+	signature: string
+}
+// #endif
+
+class PresentationEntry {
+	// Merge adjacent ordinary HTML so headings, paragraphs and lists share one RichText.
+	// Harmony must preserve its existing HTML block boundaries and tail semantics.
+	// #ifdef APP-ANDROID || APP-IOS
+	adapter = new UniAiMdHtmlStreamAdapter(true)
+	// #endif
+	// #ifdef APP-HARMONY
+	adapter = new UniAiMdHtmlStreamAdapter()
+	// #endif
+	blocks: MarkdownTextRenderBlock[] = []
+	sources: string[] = []
+	// #ifdef APP-HARMONY
+	sourceSignatures: RawBlockSignature[] = []
+	// #endif
+	sent: MarkdownTextRenderBlock[] = []
+	version = 0
+	timer = 0
+	done = false
+	theme = 'light'
+	windowWidth = 360
+	body = ''
+	notes = new Map<string, string>()
+	noteKeys = ''
+	citationIds: number[] = []
+	contextDirty = false
+	// #ifdef APP-HARMONY
+	svgRoot = ''
+	svgDisplayRoot = ''
+	// #endif
+}
+
+function sameDisplayBlock(a: MarkdownTextRenderBlock, b: MarkdownTextRenderBlock): boolean {
+	// #ifdef APP-IOS
+	const sameCodeLines = a.codeHighlightedText == b.codeHighlightedText
+	// #endif
+	// #ifndef APP-IOS
+	const sameCodeLines = a.codeLines === b.codeLines
+	// #endif
+	return a.kind == b.kind && a.key == b.key && a.html == b.html && a.text == b.text &&
+		a.language == b.language && a.isComplete == b.isComplete && sameCodeLines &&
+		a.codeHeight == b.codeHeight && a.table === b.table && a.level == b.level &&
+		a.codeHighlightedText == b.codeHighlightedText &&
+		a.math?.sourceWidth == b.math?.sourceWidth && a.math?.sourceHeight == b.math?.sourceHeight &&
+		a.indent == b.indent && a.marker == b.marker && a.quoteDepth == b.quoteDepth &&
+		a.mermaidImageSource == b.mermaidImageSource && a.svgSource == b.svgSource &&
+		a.svgWidth == b.svgWidth && a.svgHeight == b.svgHeight
+}
+
+// #ifdef APP-HARMONY
+// Markdown's final HTML can move formatting newlines across block boundaries.
+// Keep significant inline whitespace and whitespace inside each block intact.
+function normalizeBlockBoundaryWhitespace(html: string): string {
+	const trimmed = html.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+	if (!/^<(?:p|h[1-6]|div|ul|ol|blockquote|table|hr)(?:\s|\/?>)/i.test(trimmed)) return html
+	if (!/(?:<\/(?:p|h[1-6]|div|ul|ol|blockquote|table)>|<hr\b[^>]*>)$/i.test(trimmed)) return html
+	return trimmed
+}
+// #endif
+
+export class AiPresentationWorkerTask extends WorkerTaskImpl {
+	private entries = new Map<string, PresentationEntry>()
+	constructor() { super() }
+
+	override entry() {
+		this.postMessage({ action: 'ready', protocol: 10 } as UTSJSONObject)
+	}
+
+	override onMessage(message: any) {
+		const payload = message as UTSJSONObject
+		const action = payload['action'] as string
+		if (action == 'close') {
+			this.entries.forEach((entry: PresentationEntry) => { if (entry.timer != 0) clearTimeout(entry.timer) })
+			this.entries.clear()
+			closeCodeHighlightWorker().then(() => { this.postMessage({ action: 'closed' } as UTSJSONObject) })
+			return
+		}
+		const id = payload['id'] as string
+		if (action == 'release') {
+			const old = this.entries.get(id)
+			if (old != null && old.timer != 0) clearTimeout(old.timer)
+			this.entries.delete(id)
+			releaseCodeHighlightSessions(id)
+			return
+		}
+		let entry = this.entries.get(id)
+		if (entry == null) {
+			entry = new PresentationEntry()
+			this.entries.set(id, entry)
+		}
+		const current = entry
+		try {
+			// #ifdef APP-HARMONY
+			setCodeHighlightGrammarRoot((payload['grammarRoot'] as string | null) ?? '')
+			current.svgRoot = (payload['svgRoot'] as string | null) ?? ''
+			current.svgDisplayRoot = (payload['svgDisplayRoot'] as string | null) ?? ''
+			// #endif
+			const theme = payload['theme'] as string
+			if (current.theme != theme) {
+				current.sources = []
+				current.sent = []
+			}
+			current.theme = theme
+			const windowWidth = (payload['windowWidth'] as number | null) ?? 360
+			if (current.windowWidth != windowWidth) current.sources = []
+			current.windowWidth = windowWidth
+			const body = (payload['body'] as string | null) ?? ''
+			const ids = (payload['citationIds'] as number[] | null) ?? []
+			if (current.body != body) {
+				const notes = body.includes('[^') ? markdownFootnotes(body) : new Map<string, string>()
+				const keys: string[] = []
+				notes.forEach((_value: string, key: string) => { keys.push(key) })
+				const signature = JSON.stringify(keys) ?? ''
+				if (signature != current.noteKeys) current.contextDirty = true
+				current.notes = notes
+				current.noteKeys = signature
+			}
+			if (JSON.stringify(current.citationIds) != JSON.stringify(ids)) current.contextDirty = true
+			current.body = body
+			current.citationIds = ids
+			const rawOps = payload['ops'] as UTSJSONObject[]
+			const ops = rawOps.map((op: UTSJSONObject): AiWorkerOp => ({
+				op: op['op'] as number, kind: op['kind'] as string, content: op['content'] as string,
+				index: op['index'] as number, unchanged: op['unchanged'] as boolean
+			} as AiWorkerOp))
+			if (ops.length > 0) current.adapter.applyOps(ops)
+			// #ifdef APP-IOS
+			const done = payload.getBoolean('done', false)
+			// #endif
+			// #ifndef APP-IOS
+			const done = payload['done'] == true
+			// #endif
+			if (done) {
+				current.done = true
+			}
+			// Coalesce stream bursts without delaying the final flush.
+			if (current.done) {
+				if (current.timer != 0) clearTimeout(current.timer)
+				current.timer = 0
+				this.prepare(id, current)
+			} else if (current.timer == 0) {
+				const delay = current.version == 0 ? FIRST_PRESENTATION_DELAY : STREAM_PRESENTATION_INTERVAL
+				current.timer = setTimeout(() => {
+					current.timer = 0
+					try { this.prepare(id, current) } catch (error) { this.fail(id, error) }
+				}, delay)
+			}
+		} catch (error) { this.fail(id, error) }
+	}
+
+	private fail(id: string, error: any) {
+		this.postMessage({ action: 'error', id: id, message: (JSON.stringify(error) ?? 'Unknown error') } as UTSJSONObject)
+	}
+
+	private prepare(id: string, entry: PresentationEntry) {
+		const version = ++entry.version
+		const raw = entry.adapter.getBlocks()
+		const blocks: MarkdownTextRenderBlock[] = []
+		const sources: string[] = []
+		// #ifdef APP-HARMONY
+		const sourceSignatures = [] as RawBlockSignature[]
+		// #endif
+		for (let i = 0; i < raw.length; i++) {
+			// #ifdef APP-HARMONY
+			// Completion only changes a block which was previously incomplete.
+			const finalizesBlock = entry.done && !raw[i].isComplete && raw[i].kind != 'math' && raw[i].kind != 'mermaid'
+			// The stream adapter only mutates the HTML of an inserted entry.
+			// Other edits replace the entry, so its old raw signature can be reused.
+			const previousSignature = i < entry.sourceSignatures.length ? entry.sourceSignatures[i] : null
+			let signature = ''
+			if (previousSignature != null && previousSignature.source === raw[i] &&
+				previousSignature.html == raw[i].html && previousSignature.finalizesBlock == finalizesBlock) {
+				signature = previousSignature.signature
+				sourceSignatures.push(previousSignature)
+			} else {
+				signature = (JSON.stringify(raw[i]) ?? '') + ':' + finalizesBlock.toString()
+				sourceSignatures.push({ source: raw[i], html: raw[i].html, finalizesBlock: finalizesBlock, signature: signature } as RawBlockSignature)
+			}
+			// #endif
+			// #ifndef APP-HARMONY
+			const signature = (JSON.stringify(raw[i]) ?? '') + ':' + entry.done.toString()
+			// #endif
+			sources.push(signature)
+			const postprocess = raw[i].kind == 'html' || raw[i].kind == 'table'
+			if (i < entry.sources.length && signature == entry.sources[i] && !(postprocess && entry.contextDirty)) {
+				blocks.push(entry.blocks[i])
+				continue
+			}
+			const block = nativeRenderBlock(raw[i], entry.done)
+			if (block.kind == 'math') {
+				const previous = i < entry.blocks.length ? entry.blocks[i] : null
+				const sameSource = previous != null && previous!.text == block.text && previous!.svgSource == block.svgSource && previous!.svgWidth == block.svgWidth && previous!.svgHeight == block.svgHeight
+				const layout = prepareMathSourceLayout(block.text, entry.windowWidth)
+				// #ifdef APP-ANDROID
+				layout.sourceIdentity = sameSource ? previous.math?.sourceIdentity : id + ':' + block.key + ':' + version.toString()
+				// #endif
+				// #ifdef APP-HARMONY
+				layout.sourceIdentity = sameSource ? (previous.math?.sourceIdentity ?? null) : id + ':' + block.key + ':' + version.toString()
+				// #endif
+				// #ifdef APP-IOS
+				layout.sourceIdentity = sameSource ? previous?.math?.sourceIdentity : id + ':' + block.key + ':' + version.toString()
+				// #endif
+				layout.sourceText = block.text.trim()
+				block.math = layout
+			}
+			if (postprocess) {
+				block.html = linkMarkdownFootnotes(block.html, entry.body, entry.notes)
+				block.html = linkSearchCitations(block.html, entry.citationIds)
+				// #ifdef APP-ANDROID
+				const tags = block.html.match(/<img\b[^>]*>/g) ?? []
+				// #endif
+			}
+			if (block.kind == 'html') block.html = prepareUniAiMdHtml(block.html, block.isComplete, entry.theme)
+			// #ifdef APP-HARMONY
+			if (postprocess) block.html = normalizeBlockBoundaryWhitespace(block.html)
+			// #endif
+			if (block.kind == 'table') block.table = prepareTablePresentation(block.html, block.columnWidths, block.rowTextWidths, entry.theme)
+			blocks.push(block)
+		}
+		const previous = entry.blocks
+		entry.contextDirty = false
+		entry.sources = sources
+		// #ifdef APP-HARMONY
+		entry.sourceSignatures = sourceSignatures
+		// #endif
+		const publishPrepared = (prepared: MarkdownTextRenderBlock[]) => {
+			if (this.entries.get(id) != entry || entry.version != version) return
+			entry.blocks = prepared
+			const changes: UTSJSONObject[] = []
+			for (let i = 0; i < prepared.length; i++) {
+				// Preserve native Select All across the complete semantic code block.
+				const source = prepared[i]
+				if (i < entry.sent.length && sameDisplayBlock(source, entry.sent[i])) continue
+				const lines = source.codeLines ?? []
+				const old = i < entry.sent.length ? entry.sent[i] : null
+				const oldLines = old != null && old!.key == source.key && old!.kind == source.kind ? (old!.codeLines ?? []) : []
+				const codePatch = buildCodeHtmlPatch(lines, oldLines)
+				// Only immutable strings and display metadata cross the Worker boundary.
+				const block = {
+					kind: source.kind, key: source.key, html: source.html, text: source.text,
+					language: source.language, isComplete: source.isComplete,
+					columnWidths: source.columnWidths, rowTextWidths: source.rowTextWidths,
+					codeTokens: [] as UTSJSONObject[][], codeLines: lines.map((line: CodePresentationLine): UTSJSONObject => ({
+						text: line.text, html: line.html
+					} as UTSJSONObject)),
+					codeHtml: codePatch.html, codeHtmlPrefix: codePatch.prefixLength,
+					// #ifdef APP-ANDROID
+					codeContentHeight: (Math.max(1, lines.length) * 22).toString() + 'px',
+					// #endif
+					// #ifndef APP-ANDROID
+					codeContentHeight: (Math.max(1, Number(lines.length)) * 22).toString() + 'px',
+					// #endif
+					codeHeight: source.codeHeight ?? '', table: source.table ?? null, math: source.math ?? null,
+					codeHighlightedText: source.codeHighlightedText ?? '',
+					level: source.level, indent: source.indent, marker: source.marker, quoteDepth: source.quoteDepth,
+					mermaidImageSource: source.mermaidImageSource ?? '',
+					mermaidRenderFailed: source.mermaidRenderFailed ?? false,
+					svgSource: source.svgSource, svgWidth: source.svgWidth, svgHeight: source.svgHeight
+				} as UTSJSONObject
+				// #ifdef APP-HARMONY
+				if (entry.svgRoot.length > 0) {
+					block['svgPrepared'] = prepareHarmonyPresentationSvg(block, entry.svgRoot, entry.svgDisplayRoot)
+				}
+				// #endif
+				changes.push({ index: i, block: block } as UTSJSONObject)
+			}
+			if (changes.length == 0 && prepared.length == entry.sent.length && !entry.done) return
+			entry.sent = prepared.slice()
+			const settled = entry.done && prepared.every((block: MarkdownTextRenderBlock): boolean =>
+				block.kind != 'code' || block.text.replace(/\r\n/g, '\n') == (block.codeHighlightedText ?? ''))
+			this.postMessage({ action: 'blocks', id: id, length: prepared.length, changes: changes, settled: settled,
+				body: entry.body, theme: entry.theme, windowWidth: entry.windowWidth } as UTSJSONObject)
+		}
+		prepareCodeBlocks(id, blocks, publishPrepared, previous)
+	}
+}
+// #endif
+
+// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+// Worker 入口在非 Android 平台也会生成，保留同名空实现保证编译；运行时不会创建该 Worker。
+export class AiPresentationWorkerTask extends WorkerTaskImpl {
+	override entry() {}
+	override onMessage(message: any) {}
+}
+// #endif

@@ -1,0 +1,66 @@
+import type { UniAiMdHtmlRenderBlock } from './uni-ai-md-html.uts'
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+import type { MarkdownToken } from '@/uni_modules/uni-cmark/utssdk/interface.uts'
+// #endif
+import type { TablePresentation } from './table-presentation.uts'
+
+export type CodePresentationLine = { text: string, html: string }
+export type NativeMathPresentation = { src: string, width: number, height: number, sourceWidth: string, sourceHeight: string, sourceIdentity?: string, sourceText?: string }
+export type MarkdownTextRenderBlock = {
+	kind: string
+	key: string
+	html: string
+	text: string
+	language: string
+	isComplete: boolean
+	columnWidths: number[]
+	rowTextWidths: number[][]
+	// 跨插件类型 MarkdownToken 只在 Android / HarmonyOS 的 Worker 模块可用，
+	// iOS（Swift）与其它平台统一退化为 any[][]，避免跨插件类型解析失败。
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	codeTokens: MarkdownToken[][]
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	codeTokens: any[][]
+	// #endif
+	level: number
+	indent: number
+	marker: string
+	quoteDepth: number
+	mermaidImageSource?: string
+	mermaidRenderTheme?: string
+	mermaidRenderFailed?: boolean
+	codeHeight?: string
+	codeLines?: CodePresentationLine[]
+	codeHtml?: string
+	codeContentHeight?: string
+	codeCompleteLines?: number
+	codeHighlightedText?: string
+	table?: TablePresentation
+	math?: NativeMathPresentation
+	svgSource: string
+	svgWidth: number
+	svgHeight: number
+}
+
+// Pure conversion shared by the page fallback and the Android presentation Worker.
+export function nativeRenderBlock(block: UniAiMdHtmlRenderBlock, isDone: boolean): MarkdownTextRenderBlock {
+	const result: MarkdownTextRenderBlock = {
+		kind: block.kind, key: block.key, html: block.html, text: block.text,
+		language: block.language, isComplete: block.kind == 'mermaid' || block.kind == 'math' ? block.isComplete : (isDone || block.isComplete),
+		columnWidths: block.columnWidths, rowTextWidths: block.rowTextWidths,
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+		codeTokens: [] as MarkdownToken[][],
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+		codeTokens: [] as any[][],
+		// #endif
+		codeCompleteLines: block.codeCompleteLines ?? 0,
+		level: 0, indent: 0, marker: '', quoteDepth: 0,
+		mermaidImageSource: '', mermaidRenderTheme: '', mermaidRenderFailed: null,
+		codeHeight: null, codeLines: null, codeHtml: null, codeContentHeight: null,
+		codeHighlightedText: null, table: null, math: null,
+		svgSource: block.svgSource, svgWidth: block.svgWidth, svgHeight: block.svgHeight
+	}
+	return result
+}

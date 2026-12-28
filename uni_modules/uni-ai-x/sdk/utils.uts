@@ -1,25 +1,26 @@
-import { MarkdownToken } from '@/uni_modules/uni-cmark/utssdk/interface.uts'
-class Utils {
-	async measureTextWidth(text: string, fontSize: number) : Promise<number> {
-		return new Promise((resolve) => {
-			// 空实现，在页面中覆盖本方法的实现
-			resolve(0)
+import { tr } from './locale.uts'
+
+const COPY_TOAST_DURATION = 1500
+
+export class Utils {
+	showCopySuccessToast() : void {
+		uni.showToast({
+			title: tr('复制成功', 'Copied'),
+			icon: 'success',
+			duration: COPY_TOAST_DURATION
 		})
 	}
-	getTokensText(tokens?: MarkdownToken[]){
-		if (tokens == null) return ''
-		let text = ''
-		tokens.forEach((token: MarkdownToken)=>{
-			if(token.text != null){
-				text += token.text
-			}else if(token.tokens != null && token.tokens.length > 0){
-				text += this.getTokensText(token.tokens)
-			}
+
+	showCopyFailureToast() : void {
+		uni.showToast({
+			title: tr('复制失败', 'Copy failed'),
+			icon: 'none',
+			duration: COPY_TOAST_DURATION
 		})
-		return text
 	}
-	// 把 UTSAndroid.getDispatcher("io").async((_) => 封装成一个函数
-	uniGetDispatcher(taskName : string, fn : () => void) {
+
+	// Android 原生 UTS 可切换调度器；蒸汽模式 JS 引擎下回退为当前线程执行。
+	runOnDispatcher(taskName : string, fn : () => void) {
 		// #ifdef APP-ANDROID
 		try {
 			UTSAndroid.getDispatcher(taskName).async((_) => {

@@ -1,0 +1,50 @@
+import { shallowRef } from 'vue'
+
+export type AiWindowInfo = {
+	windowWidth: number
+	windowHeight: number
+	pixelRatio: number
+	statusBarHeight: number
+	safeAreaBottom: number
+}
+
+// Window information is obtained from the native runtime only at initialization
+// or after a window/page lifecycle event. Rendering code reads this snapshot.
+export const aiWindowInfo = shallowRef<AiWindowInfo | null>(null)
+let refreshPending = false
+
+export function invalidateAiWindowInfo(): void {
+	refreshPending = true
+}
+
+export function refreshAiWindowInfo(width: number = 0, height: number = 0): AiWindowInfo {
+	const previous = aiWindowInfo.value
+	try {
+		const info = uni.getWindowInfo()
+		const snapshot: AiWindowInfo = {
+			windowWidth: width > 0 ? width : info.windowWidth,
+			windowHeight: height > 0 ? height : info.windowHeight,
+			pixelRatio: info.pixelRatio,
+			statusBarHeight: info.statusBarHeight,
+			safeAreaBottom: info.safeAreaInsets?.bottom ?? 0
+		}
+		refreshPending = false
+		if (snapshot.windowWidth > 0 && snapshot.windowHeight > 0) {
+			if (previous != null && previous.windowWidth == snapshot.windowWidth && previous.windowHeight == snapshot.windowHeight &&
+				previous.pixelRatio == snapshot.pixelRatio && previous.statusBarHeight == snapshot.statusBarHeight &&
+				previous.safeAreaBottom == snapshot.safeAreaBottom) return previous
+			aiWindowInfo.value = snapshot
+			return snapshot
+		}
+		return previous ?? snapshot
+	} catch (error) {
+		refreshPending = false
+		if (previous != null) return previous
+		throw error
+	}
+}
+
+export function getAiWindowInfo(): AiWindowInfo {
+	const cached = aiWindowInfo.value
+	return cached != null && !refreshPending ? cached : refreshAiWindowInfo()
+}

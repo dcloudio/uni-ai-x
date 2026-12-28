@@ -1,0 +1,194 @@
+
+import { HighLighterOptions, ILineTokens, IToken } from '../interface.uts'
+import { ScopeparserBridge } from "scopeparser4ios"
+import { DispatchQueue } from "Dispatch"
+
+type ktToken = {
+	start : number; // byte offset
+	end : number;   // byte offset
+	token : string;
+}
+
+function codePointToUtf8Bytes(codePoint : number) : number {
+	if (codePoint <= 0x7F) return 1
+	if (codePoint <= 0x7FF) return 2
+	if (codePoint <= 0xFFFF) return 3
+	return 4
+}
+
+function mapByteOffsetsToCharOffsets(text : string, tokens : ktToken[]) : ktToken[] {
+	const byteToChar : Map<number, number> = new Map()
+	let byteIndex = 0
+	let charIndex = 0
+	for (let index = 0; index < text.length; index++) {
+		const codePoint = text.codePointAt(index)
+		if (codePoint == null) continue
+		const utf8Length = codePointToUtf8Bytes(codePoint)
+		byteToChar.set(byteIndex, charIndex)
+		const charWidth = codePoint > 0xFFFF ? 2 : 1
+		if (charWidth == 2) index++
+		byteIndex += utf8Length
+		charIndex += charWidth
+		byteToChar.set(byteIndex, charIndex)
+	}
+	// Native ranges decorate the source; gaps and invalid ranges must not remove text.
+	const result = [] as ktToken[]
+	let cursor = 0
+	for (const token of tokens) {
+		const mappedStart = byteToChar.get(token.start)
+		const mappedEnd = byteToChar.get(token.end)
+		// Only accept UTF-8 character boundaries, never expand invalid offsets to a full line.
+		if (mappedStart == null || mappedEnd == null) continue
+		const start = Math.max(cursor, mappedStart!)
+		const end: number = mappedEnd!
+		if (start >= end) continue
+		if (cursor < start) result.push({ start: cursor, end: start, token: '' } as ktToken)
+		result.push({ start, end, token: token.token } as ktToken)
+		cursor = end
+	}
+	if (cursor < charIndex) result.push({ start: cursor, end: charIndex, token: '' } as ktToken)
+	return result
+}
+
+export class CreateHighLighter {
+	public langMap: Map<string, string>
+	public handleMap: Map<string, any>
+	public grammar: ScopeparserBridge
+	private sessions = new Map<string, any>()
+	private languages: UTSJSONObject
+	private queue = new DispatchQueue(label = 'uni-highlight.tokenizer')
+
+	constructor(options: HighLighterOptions) {
+		this.languages = options.languages!
+		this.langMap = new Map()
+		this.handleMap = new Map()
+		this.grammar = new ScopeparserBridge()
+	}
+
+	// Accessed only on the tokenizer queue. Serialize a grammar on first use.
+	private grammarJson(language: string): string | null {
+		const cached = this.langMap.get(language)
+		if (cached != null) return cached
+		const grammar = this.languages[language]
+		if (grammar == null) return null
+		try {
+			const json = JSON.stringify(grammar)
+			if (json != null) this.langMap.set(language, json!)
+			return json
+		} catch {
+			return null
+		}
+	}
+
+	private onTokenizerQueue<T>(work: () => T): Promise<T> {
+		return new Promise<T>((resolve, _reject) => {
+			this.queue.async(execute = (): void => {
+				const result = work()
+				DispatchQueue.main.async(execute = (): void => { resolve(result) })
+			})
+		})
+	}
+
+	private destroySession(sessionId: string): void {
+		const handle = this.sessions.get(sessionId)
+		if (handle != null) this.grammar.destroyStackHandle(handle!)
+		this.sessions.delete(sessionId)
+	}
+
+	releaseSession(sessionId: string): void {
+		this.queue.async(execute = (): void => { this.destroySession(sessionId) })
+	}
+
+	private tokenizeNativeLine(handle: any, language: string, source: string): ILineTokens | null {
+		const raw: string | null = this.grammar.tokenizeLine(withHandle = handle, langId = language, text = source)
+		if (raw == null) return null
+		const parsed = JSON.parseArray<ktToken>(raw!) ?? [] as ktToken[]
+		const tokens = [] as IToken[]
+		for (const item of mapByteOffsetsToCharOffsets(source, parsed)) {
+			tokens.push({ startIndex: item.start, endIndex: item.end, scopes: item.token.split(' ') } as IToken)
+		}
+		return { tokens } as ILineTokens
+	}
+
+	private tokenizeSession(sessionId: string, langId: string, lines: string[], reset: boolean): ILineTokens[] | null {
+		const grammar = this.grammarJson(langId)
+		if (grammar == null) return []
+		if (reset) this.destroySession(sessionId)
+		let handle = this.sessions.get(sessionId)
+		if (handle == null) {
+			handle = this.grammar.addGrammar(withLangId = langId, jsonText = grammar!)
+			this.sessions.set(sessionId, handle!)
+		}
+		const result = [] as ILineTokens[]
+		for (const line of lines) {
+			const row = this.tokenizeNativeLine(handle!, langId, line + '\n')
+			if (row == null) {
+				this.destroySession(sessionId)
+				return null
+			}
+			result.push(row!)
+		}
+		return result
+	}
+
+	async tokenizeLines(sessionId: string, langId: string, lines: string[], reset: boolean): Promise<ILineTokens[]> {
+		const source = lines.slice()
+		const rows = await this.onTokenizerQueue<ILineTokens[] | null>((): ILineTokens[] | null => this.tokenizeSession(sessionId, langId, source, reset))
+		if (rows == null) throw new Error('Code tokenizer returned no result')
+		return rows!
+	}
+
+	// The presentation Worker owns its highlighter and runs both calls on its own thread.
+	tokenizeLinesOnWorker(sessionId: string, langId: string, lines: string[], reset: boolean): ILineTokens[] | null {
+		return this.tokenizeSession(sessionId, langId, lines, reset)
+	}
+
+	releaseSessionOnWorker(sessionId: string): void {
+		this.destroySession(sessionId)
+	}
+
+	// Serialize on the tokenizer queue so nested native objects stay inside UTS.
+	async tokenizeLinesJson(sessionId: string, langId: string, lines: string[], reset: boolean): Promise<string> {
+		const source = lines.slice()
+		const json = await this.onTokenizerQueue<string | null>((): string | null => {
+			const rows = this.tokenizeSession(sessionId, langId, source, reset)
+			return rows == null ? null : JSON.stringify(rows!)
+		})
+		if (json == null) throw new Error('Code tokenizer serialization failed')
+		return json!
+	}
+
+	async tokenizeLine(langId: string, lineText: string, state: any): Promise<ILineTokens | null> {
+		return await this.onTokenizerQueue<ILineTokens | null>((): ILineTokens | null => {
+			const grammar = this.grammarJson(langId)
+			if (grammar == null) return null
+			let handle = this.handleMap.get(langId)
+			if (handle == null) {
+				handle = this.grammar.addGrammar(withLangId = langId, jsonText = grammar!)
+				this.handleMap.set(langId, handle!)
+			}
+			return this.tokenizeNativeLine(handle!, langId, lineText)
+		})
+	}
+
+	async tokenizeFullText(langId: string, fullCodeText: string): Promise<ILineTokens[]> {
+		return await this.onTokenizerQueue<ILineTokens[]>((): ILineTokens[] => {
+			const grammar = this.grammarJson(langId)
+			if (grammar == null) return []
+			const handle = this.grammar.addGrammar(withLangId = langId, jsonText = grammar!)
+			const rows = [] as ILineTokens[]
+			let failed = false
+			for (const line of fullCodeText.split(/\r\n|\r|\n/)) {
+				const row = this.tokenizeNativeLine(handle, langId, line + '\n')
+				if (row == null) {
+					failed = true
+					break
+				}
+				rows.push(row!)
+			}
+			this.grammar.resetStackHandle(handle)
+			this.grammar.destroyStackHandle(handle)
+			return failed ? [] : rows
+		})
+	}
+}

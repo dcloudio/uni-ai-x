@@ -1,0 +1,944 @@
+import type { AiWorkerOp } from '@/uni_modules/uni-ai-x/utssdk/worker/interface.uts'
+import { requestAiWorkerMarkdownRebuild } from '@/uni_modules/uni-ai-x'
+import { UniAiMdHtmlStreamAdapter } from '@/uni_modules/uni-ai-x/utssdk/worker/uni-ai-md-html.uts'
+import { uniAiMdHtmlBlocksToTextBlocks } from '@/uni_modules/uni-ai-x/sdk/markdown-text.uts'
+import type { MarkdownTextRenderBlock } from '@/uni_modules/uni-ai-x/sdk/markdown-text.uts'
+import { ref, reactive } from 'vue'
+import { prepareCodeBlocks } from './code-presentation.uts'
+import { releaseCodeHighlightSessions } from './parseCode.uts'
+import { forgetMessageRenderTasks } from './message-render-tasks.uts'
+import { prepareNativeMermaidBlocks } from '@/uni_modules/uni-ai-x/sdk/mermaid-presentation.uts'
+import { prepareNativeInlineMathBlocks } from './inline-math-presentation.uts'
+// #ifdef APP-HARMONY
+import { prepareHarmonySvgImageSource } from './harmony-svg-workaround.uts'
+// #endif
+import { pluginBackgroundFor } from './plugin-theme.uts'
+import type { MsgItem } from '../types.uts'
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+import { RenderSnapshot, RENDER_SNAPSHOT_VERSION } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
+// #ifdef APP-IOS
+import { mapRenderResources, renderContentKey, validRenderSnapshot } from '@/uni_modules/uni-ai-x/utssdk/worker/render-snapshot.uts'
+// #endif
+// #endif
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+// 命名空间导入：被条件编译屏蔽的具名导入仍会被 Rollup 解析并报缺失导出，命名空间成员不校验。
+import * as uniAiWorkerRuntime from '@/uni_modules/uni-ai-x'
+// #endif
+// #ifdef APP-IOS
+import { requestIosStorageWork as requestSnapshotWork } from './ios-storage-worker.uts'
+// #endif
+// #ifdef APP-HARMONY || APP-IOS
+import { prepareTablePresentation } from './table-presentation.uts'
+import { linkMarkdownFootnotes } from './markdown-footnotes.uts'
+import { linkSearchCitations } from './search-citations.uts'
+import { prepareUniAiMdHtml } from '@/uni_modules/uni-ai-x/utssdk/worker/markdown-html.uts'
+// #endif
+// #ifdef APP-ANDROID || APP-HARMONY
+import { prepareAndroidPresentation, releaseAndroidPresentation } from '@/uni_modules/uni-ai-x'
+// #endif
+
+export const uniAiMdPresentationRevision = ref<number>(0)
+const settledMessages = reactive(new Map<string, boolean>())
+const messageRevisions = reactive(new Map<string, number>())
+let presentationTheme = 'light'
+let presentationWidth = 360
+
+// 内存中保留的渲染条目上限：超出后按最近访问顺序淘汰最久未访问的条目
+const STREAM_ENTRY_LIMIT = 200
+
+type UniAiMdStreamEntry = {
+	messageId: string
+	workerId: string
+	preparationVersion: number
+	presentationRevision: number
+	adapter: UniAiMdHtmlStreamAdapter
+	textBlocks: MarkdownTextRenderBlock[]
+	// #ifdef APP-HARMONY
+	workerBlocks: MarkdownTextRenderBlock[]
+	publishFrame: number
+	pendingPresentation: { blocks: MarkdownTextRenderBlock[], version: number } | null
+	preparationTimer: number
+	// #endif
+	body: string
+	citationIds: number[]
+	// #ifdef APP-IOS
+	fallbackOps: AiWorkerOp[]
+	usePagePresentation: boolean
+	// #endif
+	pendingOps: AiWorkerOp[]
+	pendingDone: boolean
+	preparationQueued: boolean
+	done: boolean
+	settled: boolean
+	failed: boolean
+	restored: boolean
+	restoring: boolean
+	savingVersion: number
+	saveInFlightVersion: number
+	saveRetryCount: number
+	saveRetryTimer: number
+	message: MsgItem | null
+	save: ((message: MsgItem) => void) | null
+}
+
+const streamEntries = new Map<string, UniAiMdStreamEntry>()
+let workerSequence = 0
+// 最近访问顺序（末尾最新），用于 LRU 淘汰
+const streamEntryOrder = [] as string[]
+
+function touchEntry(msgId: string): void {
+	const index = streamEntryOrder.indexOf(msgId)
+	if (index >= 0) streamEntryOrder.splice(index, 1)
+	streamEntryOrder.push(msgId)
+}
+
+function evictEntriesIfNeeded(): void {
+	while (streamEntryOrder.length > STREAM_ENTRY_LIMIT) {
+		const oldest = streamEntryOrder.shift()
+		if (oldest == null) break
+		uniAiMdStreamRelease(oldest!)
+	}
+}
+
+function emptyBlocks(): MarkdownTextRenderBlock[] {
+	return [] as MarkdownTextRenderBlock[]
+}
+
+function entryFor(msgId: string): UniAiMdStreamEntry {
+	const existing = streamEntries.get(msgId)
+	if (existing != null) {
+		touchEntry(msgId)
+		return existing!
+	}
+	const entry: UniAiMdStreamEntry = {
+		messageId: msgId,
+		workerId: msgId + ':' + (++workerSequence).toString(),
+		preparationVersion: 0,
+		presentationRevision: 0,
+		adapter: new UniAiMdHtmlStreamAdapter(),
+		textBlocks: emptyBlocks(),
+		// #ifdef APP-HARMONY
+		workerBlocks: emptyBlocks(),
+		publishFrame: 0,
+		pendingPresentation: null,
+		preparationTimer: 0,
+		// #endif
+		body: '',
+		citationIds: [],
+		// #ifdef APP-IOS
+		fallbackOps: [],
+		usePagePresentation: false,
+		// #endif
+		pendingOps: [],
+		pendingDone: false,
+		preparationQueued: false,
+		done: false, settled: false, failed: false, restored: false, restoring: false, savingVersion: -1, saveInFlightVersion: -1,
+		saveRetryCount: 0, saveRetryTimer: 0,
+		message: null, save: null
+	}
+	streamEntries.set(msgId, entry)
+	touchEntry(msgId)
+	evictEntriesIfNeeded()
+	return entry
+}
+
+// #ifdef APP-IOS
+function releaseAndroidPresentation(id: string): void {
+	uniAiWorkerRuntime.releaseIosPresentation(id)
+}
+
+const iosPresentationPolls = new Map<string, number>()
+const iosPresentationDeadlines = new Map<string, number>()
+const IOS_FINAL_PRESENTATION_GRACE_MS = 800
+
+function submitIosPresentation(entry: UniAiMdStreamEntry, ops: UTSJSONObject[], done: boolean,
+	receive: (message: UTSJSONObject) => void) {
+	const id = entry.workerId
+	try {
+		uniAiWorkerRuntime.submitIosPresentationByValues(id, JSON.stringify(ops) ?? '[]', done, presentationTheme,
+			entry.body, JSON.stringify(entry.citationIds) ?? '[]', presentationWidth)
+	} catch (error) {
+		receive({ action: 'error' } as UTSJSONObject)
+		return
+	}
+	iosPresentationDeadlines.set(id, Date.now() + 30000)
+	if (iosPresentationPolls.has(id)) return
+	const timer = setInterval(() => {
+		try {
+			const json = uniAiWorkerRuntime.takeIosPresentationJson(id)
+			const rows = json.length > 0 ? JSON.parse<string[]>(json) ?? [] : []
+			for (const row of rows) {
+				const result = JSON.parse<UTSJSONObject>(row)
+				if (result != null) receive(result!)
+			}
+			if (!entry.settled && !entry.failed && Date.now() < (iosPresentationDeadlines.get(id) ?? 0)) return
+			if (!entry.settled && !entry.failed) receive({ action: 'error' } as UTSJSONObject)
+		} catch (error) {
+			receive({ action: 'error' } as UTSJSONObject)
+		}
+		stopIosPresentationPoll(id)
+	}, 24)
+	iosPresentationPolls.set(id, timer)
+}
+
+function receiveIosPresentationFailure(entry: UniAiMdStreamEntry) {
+	if (entry.usePagePresentation) return
+	entry.usePagePresentation = true
+	stopIosPresentationPoll(entry.workerId)
+	releaseAndroidPresentation(entry.workerId)
+	entry.adapter.reset()
+	const hasOps = entry.adapter.applyOps(entry.fallbackOps)
+	entry.fallbackOps = []
+	if (hasOps || entry.textBlocks.length == 0) refreshEntry(entry, entry.done)
+	else {
+		entry.settled = entry.done
+		notifyEntry(entry)
+	}
+}
+
+function stopIosPresentationPoll(id: string) {
+	const timer = iosPresentationPolls.get(id)
+	if (timer != null) clearInterval(timer)
+	iosPresentationPolls.delete(id)
+	iosPresentationDeadlines.delete(id)
+}
+
+// #endif
+// #ifdef APP-ANDROID || APP-HARMONY
+function requestSnapshotWork(request: UTSJSONObject, receive: (result: UTSJSONObject) => void) {
+	uniAiWorkerRuntime.requestSnapshotWork(request, receive)
+}
+// #endif
+
+function notifyEntry(entry: UniAiMdStreamEntry) {
+	// Native render watchers may run synchronously for each reactive write.
+	// Never expose ready=true with a cached snapshot from the previous revision.
+	settledMessages.set(entry.messageId, false)
+	entry.presentationRevision = uniAiMdPresentationRevision.value + 1
+	messageRevisions.set(entry.messageId, entry.presentationRevision)
+	settledMessages.set(entry.messageId, !entry.restoring && !entry.preparationQueued && (entry.restored || (entry.done && entry.settled)))
+	uniAiMdPresentationRevision.value = entry.presentationRevision
+	persistCompleteEntry(entry)
+}
+
+// #ifdef APP-IOS
+function canStoreIosSnapshotInline(blocks: MarkdownTextRenderBlock[]): boolean {
+	let portable = true
+	mapRenderResources(blocks, (source: string): string => {
+		if (source.length > 0 && !/^(data:image\/|https?:|\/static\/)/.test(source)) portable = false
+		return source
+	})
+	return portable
+}
+// #endif
+
+function persistCompleteEntry(entry: UniAiMdStreamEntry) {
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	const message = entry.message
+	const save = entry.save
+	if (message == null || save == null || !entry.done || !entry.settled || entry.failed || entry.restored || entry.restoring || entry.textBlocks.length == 0) return
+	if (entry.savingVersion == entry.preparationVersion &&
+		(message.renderSnapshot != null || entry.saveInFlightVersion == entry.preparationVersion || entry.saveRetryTimer != 0)) return
+	if (!entry.textBlocks.every((block: MarkdownTextRenderBlock): boolean => block.isComplete &&
+		(block.kind != 'code' || block.text.replace(/\r\n/g, '\n') == (block.codeHighlightedText ?? '')) &&
+		(block.kind != 'math' || block.svgSource.length > 0 || (block.math?.src ?? '').length > 0) &&
+		((block.kind != 'image' && block.kind != 'mermaid') || block.mermaidRenderFailed == true || (block.svgWidth > 0 && block.svgHeight > 0)) &&
+		(block.kind != 'mermaid' || block.mermaidRenderFailed == true || (block.mermaidImageSource ?? '').length > 0))) {
+		return
+	}
+	if (entry.saveRetryTimer != 0) { clearTimeout(entry.saveRetryTimer); entry.saveRetryTimer = 0 }
+	entry.saveRetryCount = 0
+	const version = entry.preparationVersion
+	const body = message.body
+	const theme = presentationTheme
+	const width = presentationWidth
+	entry.savingVersion = version
+	const snapshot: RenderSnapshot = { version: RENDER_SNAPSHOT_VERSION, bodyKey: '', theme: theme,
+		width: width, citations: (message.search?.sources ?? []).map((source) => source.id).join(','), assets: [], blocks: cloneBlocks(entry.textBlocks) }
+	// #ifdef APP-IOS
+	if (canStoreIosSnapshotInline(snapshot.blocks)) {
+		snapshot.bodyKey = renderContentKey(body)
+		message.renderSnapshot = snapshot
+		save(message)
+		return
+	}
+	// #endif
+	const isCurrent = (): boolean => streamEntries.get(entry.messageId) == entry && entry.preparationVersion == version && message.body == body && presentationTheme == theme && presentationWidth == width
+	const attempt = () => {
+	if (!isCurrent()) {
+		if (entry.savingVersion == version) entry.savingVersion = -1
+		if (entry.saveRetryTimer == 0) entry.saveRetryTimer = setTimeout(() => { entry.saveRetryTimer = 0; persistCompleteEntry(entry) }, 120)
+		return
+	}
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	entry.saveInFlightVersion = version
+	requestSnapshotWork({ action: 'persist', messageId: message._id, body: body, snapshot: snapshot } as UTSJSONObject, (result: UTSJSONObject) => {
+		if (entry.saveInFlightVersion == version) entry.saveInFlightVersion = -1
+		if (!isCurrent()) return
+		const stored = result['snapshot'] as RenderSnapshot | null
+		if (stored == null) {
+			if (entry.saveRetryCount < 3) {
+				entry.saveRetryCount++
+				entry.saveRetryTimer = setTimeout(() => { entry.saveRetryTimer = 0; attempt() }, 1000 * entry.saveRetryCount)
+			} else console.error('[render-snapshot] asset save exhausted: ' + entry.messageId)
+			return
+		}
+		message.renderSnapshot = stored
+		entry.save?.(message)
+	})
+	// #endif
+	}
+	attempt()
+	// #endif
+}
+
+export function uniAiMdStreamBindMessage(message: MsgItem, save: (message: MsgItem) => void): Promise<void> {
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	if (message.from_uid != 'uni-ai') return Promise.resolve()
+	const entry = entryFor(message._id)
+	entry.message = message
+	entry.save = save
+	if (entry.restored && entry.body != message.body) rebuildRestoredEntry(entry)
+	if (entry.restoring || entry.restored || entry.preparationVersion > 0 || entry.textBlocks.length > 0) return Promise.resolve()
+	entry.body = message.body
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	const snapshot = message.renderSnapshot
+	const snapshotMatchesContext = snapshot != null && snapshot.theme == presentationTheme && snapshot.width == presentationWidth &&
+		snapshot.citations == (message.search?.sources ?? []).map((source) => source.id).join(',')
+	if (!snapshotMatchesContext) {
+		uniAiMdStreamRequestRebuild(message._id, message.body)
+		return Promise.resolve()
+	}
+	// #ifdef APP-IOS
+	if (snapshot != null && validRenderSnapshot(snapshot, message.body) && snapshot.assets.length == 0) {
+		const blocks = cloneBlocks(snapshot.blocks)
+		if (canStoreIosSnapshotInline(blocks)) {
+			entry.textBlocks = blocks
+			entry.restored = true
+			entry.done = true
+			notifyEntry(entry)
+			return Promise.resolve()
+		}
+	}
+	// #endif
+	entry.restoring = true
+	const body = message.body
+	entry.body = body
+	return new Promise<void>((resolve) => {
+	requestSnapshotWork({ action: 'restore', snapshot: snapshot, body: body } as UTSJSONObject, (result: UTSJSONObject) => {
+		if (streamEntries.get(message._id) != entry || message.body != body || !entry.restoring) { resolve(); return }
+		entry.restoring = false
+		const restored = result['snapshot'] as RenderSnapshot | null
+		if (restored != null && restored.theme == presentationTheme && restored.width == presentationWidth) {
+			entry.textBlocks = restored.blocks
+			entry.restored = true
+			entry.done = true
+			notifyEntry(entry)
+		} else {
+			message.renderSnapshot = undefined
+			uniAiMdStreamRequestRebuild(message._id, body)
+		}
+		resolve()
+	})
+	})
+	// #endif
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	return Promise.resolve()
+	// #endif
+}
+
+export function uniAiMdStreamGetRevision(msgId: string): number {
+	return messageRevisions.get(msgId) ?? 0
+}
+
+export function uniAiMdStreamIsSettled(msgId: string): boolean {
+	return settledMessages.get(msgId) ?? false
+}
+
+function refreshEntry(entry: UniAiMdStreamEntry, isDone: boolean = false): void {
+	entry.settled = false
+	settledMessages.set(entry.messageId, false)
+	const version = ++entry.preparationVersion
+	const blocks = uniAiMdHtmlBlocksToTextBlocks(entry.adapter.getBlocks(), isDone)
+	const isCurrent = (): boolean => streamEntries.get(entry.messageId) == entry && entry.preparationVersion == version
+	prepareCodeBlocks(entry.messageId, blocks, (prepared: MarkdownTextRenderBlock[]) => {
+		if (!isCurrent()) return
+		// Harmony's image component renders SVG data URIs as bitmaps. Persist native
+		// SVG sources first so streamed blocks use the same file-path rendering as
+		// restored snapshots.
+		// #ifdef APP-HARMONY
+		prepareStreamSvgFiles(prepared, () => {
+			if (!isCurrent()) return
+			finishRefreshEntry(entry, prepared, isCurrent)
+		})
+		// #endif
+		// #ifndef APP-HARMONY
+		finishRefreshEntry(entry, prepared, isCurrent)
+		// #endif
+	}, entry.textBlocks)
+}
+
+// #ifdef APP-HARMONY
+function prepareStreamSvgFiles(blocks: MarkdownTextRenderBlock[], done: () => void) {
+	let pending = 0
+	let finished = false
+	let scanning = true
+	const complete = () => {
+		if (finished || scanning || pending > 0) return
+		finished = true
+		done()
+	}
+	const prepare = (source: string, replace: (localSource: string) => void) => {
+		if (!source.startsWith('data:image/svg+xml;base64,')) return
+		pending++
+		prepareHarmonySvgImageSource(source, true, (localSource: string, _cacheable: boolean) => {
+			if (localSource != source && localSource.length > 0) replace(localSource)
+			pending--
+			complete()
+		})
+	}
+	for (const block of blocks) {
+		if (block.svgSource.startsWith('data:image/svg+xml;base64,')) {
+			prepare(block.svgSource, (source: string) => { block.svgSource = source })
+		}
+		const mermaidSource = block.mermaidImageSource ?? ''
+		if (mermaidSource.startsWith('data:image/svg+xml;base64,')) {
+			prepare(mermaidSource, (source: string) => { block.mermaidImageSource = source })
+		}
+		if (block.math != null && block.math!.src.startsWith('data:image/svg+xml;base64,')) {
+			prepare(block.math!.src, (source: string) => { block.math!.src = source })
+		}
+	}
+	scanning = false
+	complete()
+}
+
+function cancelHarmonyPublication(entry: UniAiMdStreamEntry): void {
+	if (entry.publishFrame != 0) cancelAnimationFrame(entry.publishFrame)
+	entry.publishFrame = 0
+	entry.pendingPresentation = null
+}
+
+function cancelHarmonyPreparation(entry: UniAiMdStreamEntry): void {
+	if (entry.preparationTimer != 0) clearTimeout(entry.preparationTimer)
+	entry.preparationTimer = 0
+	entry.preparationQueued = false
+	entry.pendingOps = []
+	entry.pendingDone = false
+}
+// #endif
+
+function finishRefreshEntry(entry: UniAiMdStreamEntry, prepared: MarkdownTextRenderBlock[], isCurrent: () => boolean) {
+	if (!isCurrent()) return
+		entry.settled = true
+		// #ifdef APP-HARMONY || APP-IOS
+		for (const block of prepared) {
+			if (block.kind != 'html' && block.kind != 'table') continue
+			block.html = linkMarkdownFootnotes(block.html, entry.message?.body ?? '')
+			if (entry.message?.search != null) block.html = linkSearchCitations(block.html, entry.message!.search!.sources)
+			if (block.kind == 'html') block.html = prepareUniAiMdHtml(block.html, block.isComplete, presentationTheme)
+			else block.table = prepareTablePresentation(block.html, block.columnWidths, block.rowTextWidths, presentationTheme)
+		}
+		// #endif
+		entry.textBlocks = prepared
+		prepareNativeInlineMathBlocks(entry.messageId, prepared, presentationTheme, () => {
+			if (!isCurrent()) return
+			entry.textBlocks = prepared.slice()
+			notifyEntry(entry)
+		})
+		notifyEntry(entry)
+		prepareNativeMermaidBlocks(prepared, presentationTheme, () => {
+			if (!isCurrent()) return
+			entry.textBlocks = prepared.slice()
+			notifyEntry(entry)
+		}, entry.messageId)
+		notifyEntry(entry)
+	}
+
+export function uniAiMdStreamSetLayoutWidth(width: number) {
+	if (width <= 0 || width == presentationWidth) return
+	presentationWidth = width
+	streamEntries.forEach((entry: UniAiMdStreamEntry) => {
+		if (entry.restored) { rebuildRestoredEntry(entry); return }
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+		if (entry.preparationVersion > 0) prepareAndroidEntry(entry, [])
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+		refreshEntry(entry, entry.done)
+		// #endif
+	})
+}
+
+// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+export function uniAiMdStreamSetContext(msgId: string, body: string, citationIds: number[]) {
+	const entry = entryFor(msgId)
+	if (entry.body == body && entry.citationIds.join(',') == citationIds.join(',')) return
+	entry.body = body
+	entry.citationIds = citationIds
+	if (entry.preparationVersion > 0) prepareAndroidEntry(entry, [])
+}
+
+function prepareAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: boolean = false) {
+	if (entry.restored || entry.restoring) return
+	// #ifdef APP-IOS
+	if (entry.usePagePresentation) {
+		entry.adapter.applyOps(ops)
+		refreshEntry(entry, entry.done || done)
+		return
+	}
+	for (const op of ops) entry.fallbackOps.push(op)
+	// #endif
+	if (entry.failed) {
+		notifyEntry(entry)
+		return
+	}
+	entry.settled = false
+	settledMessages.set(entry.messageId, false)
+	entry.preparationVersion += 1
+	for (const op of ops) entry.pendingOps.push({ op: op.op, kind: op.kind, content: op.content, index: op.index, unchanged: op.unchanged })
+	entry.pendingDone = entry.pendingDone || done
+	// #ifdef APP-HARMONY
+	// Worker events can arrive in separate microtasks only a millisecond apart.
+	// Batch streaming edits inside a short window, but publish the first and
+	// terminal submissions promptly (including background completion).
+	if (entry.preparationQueued) {
+		if (!entry.done || entry.preparationTimer == 0) return
+		clearTimeout(entry.preparationTimer)
+		entry.preparationTimer = 0
+	}
+	const workerId = entry.workerId
+	// #endif
+	// #ifndef APP-HARMONY
+	if (entry.preparationQueued) return
+	// #endif
+	entry.preparationQueued = true
+	const submit = () => {
+		if (streamEntries.get(entry.messageId) != entry) return
+		// #ifdef APP-HARMONY
+		if (entry.workerId != workerId || entry.failed) return
+		entry.preparationTimer = 0
+		// #endif
+		entry.preparationQueued = false
+		const pending = entry.pendingOps
+		const complete = entry.pendingDone
+		entry.pendingOps = []
+		entry.pendingDone = false
+		sendAndroidEntry(entry, pending, complete)
+	}
+	// #ifdef APP-HARMONY
+	if (entry.done || entry.preparationVersion == 1) Promise.resolve().then(submit)
+	else entry.preparationTimer = setTimeout(submit, 75)
+	// #endif
+	// #ifndef APP-HARMONY
+	// One native submission for ops, body and completion published in the same task.
+	Promise.resolve().then(submit)
+	// #endif
+}
+
+function sendAndroidEntry(entry: UniAiMdStreamEntry, ops: AiWorkerOp[], done: boolean) {
+	const wireOps = ops.map((op: AiWorkerOp): UTSJSONObject => ({
+		op: op.op, kind: op.kind, content: op.content, index: op.index, unchanged: op.unchanged
+	} as UTSJSONObject))
+	const receive = (message: UTSJSONObject) => {
+		if (streamEntries.get(entry.messageId) != entry || entry.failed) return
+		// #ifdef APP-IOS
+		if (entry.usePagePresentation) return
+		// #endif
+		if (message['action'] == 'error') {
+			// #ifdef APP-IOS
+			receiveIosPresentationFailure(entry)
+			return
+			// #endif
+			// #ifndef APP-IOS
+			// Preserve parsed blocks and report the failure without publishing the message body.
+			// #ifdef APP-HARMONY
+			const pending = entry.pendingPresentation
+			cancelHarmonyPublication(entry)
+			cancelHarmonyPreparation(entry)
+			if (pending != null) entry.textBlocks = pending.blocks
+			// #endif
+			entry.failed = true
+			entry.settled = true
+			entry.textBlocks = entry.textBlocks.map((block: MarkdownTextRenderBlock): MarkdownTextRenderBlock => {
+				const fallback = cloneBlock(block)
+				if (block.kind == 'math' || block.kind == 'mermaid') fallback.kind = block.kind + '-fallback'
+				else if (block.kind == 'code' && (block.codeHighlightedText ?? '') != block.text.replace(/\r\n/g, '\n')) fallback.kind = 'render-error'
+				fallback.isComplete = true
+				return fallback
+			})
+			const status = uniAiMdHtmlBlocksToTextBlocks([{ kind: 'render-error', key: 'render-fallback', html: '', text: '',
+				language: '', isComplete: true, columnWidths: [], rowTextWidths: [], svgSource: '', svgWidth: 0, svgHeight: 0, blockIndex: 0 }], true)
+			entry.textBlocks = entry.textBlocks.concat(status)
+			notifyEntry(entry)
+			return
+			// #endif
+		}
+		// #ifdef APP-HARMONY
+		const blocks = entry.workerBlocks.slice(0, message['length'] as number)
+		// #endif
+		// #ifndef APP-HARMONY
+		const blocks = entry.textBlocks.slice(0, message['length'] as number)
+		// #endif
+		const deltas = message['changes'] as UTSJSONObject[]
+		// #ifdef APP-ANDROID || APP-IOS
+		const changed: MarkdownTextRenderBlock[] = []
+		// #endif
+		// #ifdef APP-HARMONY
+		const unpreparedSvg: MarkdownTextRenderBlock[] = []
+		// #endif
+		for (let i = 0; i < deltas.length; i++) {
+			const index = deltas[i]['index'] as number
+			const wireBlock = deltas[i]['block'] as UTSJSONObject
+			const block = wireBlock as MarkdownTextRenderBlock
+			const prefix = wireBlock['codeHtmlPrefix'] as number
+			const previousHtml = blocks[index]?.codeHtml ?? ''
+			if (prefix < 0 || prefix > previousHtml.length) {
+				// #ifdef APP-IOS
+				receiveIosPresentationFailure(entry)
+				return
+				// #endif
+				// #ifndef APP-IOS
+				console.error('[uni-ai-x][presentation-worker] Invalid HTML patch prefix')
+				return
+				// #endif
+			}
+			block.codeHtml = previousHtml.slice(0, prefix) + (block.codeHtml ?? '')
+			blocks[index] = block
+			// #ifdef APP-HARMONY
+			if (wireBlock['svgPrepared'] != true) unpreparedSvg.push(block)
+			// #endif
+			// #ifdef APP-ANDROID || APP-IOS
+			changed.push(block)
+			// #endif
+		}
+		entry.preparationVersion += 1
+		entry.settled = message['settled'] == true && message['body'] == entry.body &&
+			message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth && !entry.preparationQueued
+		// #ifdef APP-IOS
+		if (entry.done && !entry.settled && !entry.preparationQueued && blocks.length > 0 &&
+			message['body'] == entry.body && message['theme'] == presentationTheme && message['windowWidth'] == presentationWidth &&
+			blocks.every((block: MarkdownTextRenderBlock): boolean => block.isComplete)) {
+			// The Worker delivered complete blocks for the final body without a completion acknowledgment.
+			// Give it time to finish before using the existing presentation fallback.
+			const deadline = iosPresentationDeadlines.get(entry.workerId) ?? 0
+			iosPresentationDeadlines.set(entry.workerId, Math.min(deadline, Date.now() + IOS_FINAL_PRESENTATION_GRACE_MS))
+		}
+		if (entry.settled) entry.fallbackOps = []
+		// #endif
+		// #ifdef APP-HARMONY
+		const responseVersion = entry.preparationVersion
+		// Advance the worker's patch base even while the view is waiting for a frame.
+		entry.workerBlocks = blocks
+		prepareStreamSvgFiles(unpreparedSvg, () => {
+			if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+			let publishQueued = false
+			const publish = () => {
+				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+				entry.textBlocks = blocks.slice()
+				notifyEntry(entry)
+			}
+			const publishHarmony = () => {
+				if (streamEntries.get(entry.messageId) != entry || entry.preparationVersion != responseVersion) return
+				if (!entry.done) {
+					entry.pendingPresentation = { blocks: blocks, version: responseVersion }
+					if (entry.publishFrame == 0) {
+						entry.publishFrame = requestAnimationFrame(() => {
+							const pending = entry.pendingPresentation
+							entry.publishFrame = 0
+							entry.pendingPresentation = null
+							if (pending == null || streamEntries.get(entry.messageId) != entry ||
+								entry.preparationVersion != pending.version) return
+							entry.textBlocks = pending.blocks.slice()
+							notifyEntry(entry)
+						})
+					}
+					return
+				}
+				// Completion also drives persistence and must work without a UI frame.
+				cancelHarmonyPublication(entry)
+				if (publishQueued) return
+				publishQueued = true
+				Promise.resolve().then(() => {
+					publishQueued = false
+					publish()
+				})
+			}
+			prepareNativeInlineMathBlocks(entry.messageId, unpreparedSvg, presentationTheme, publishHarmony)
+			prepareNativeMermaidBlocks(blocks, presentationTheme, publishHarmony, entry.messageId)
+			publishHarmony()
+		})
+		return
+		// #endif
+		// #ifdef APP-ANDROID || APP-IOS
+		// Worker deltas reuse stable blocks. Only changed blocks need image preparation.
+		entry.textBlocks = blocks
+		const published = changed.slice()
+		const publish = () => {
+			if (streamEntries.get(entry.messageId) != entry || !published.some((block: MarkdownTextRenderBlock): boolean => entry.textBlocks.includes(block))) return
+			const updated = entry.textBlocks.slice()
+			for (let i = 0; i < deltas.length; i++) {
+				const index = deltas[i]['index'] as number
+				if (updated[index] == published[i]) {
+					published[i] = cloneBlock(changed[i])
+					updated[index] = published[i]
+				}
+			}
+			entry.textBlocks = updated
+			notifyEntry(entry)
+		}
+		prepareNativeMermaidBlocks(changed, presentationTheme, publish, entry.messageId)
+		notifyEntry(entry)
+		// #endif
+	}
+	// #ifdef APP-IOS
+	submitIosPresentation(entry, wireOps, done, receive)
+	// #endif
+	// #ifndef APP-IOS
+	prepareAndroidPresentation(entry.workerId, wireOps, done, presentationTheme, receive,
+		entry.body, entry.citationIds, presentationWidth)
+	// #endif
+}
+// #endif
+
+export function uniAiMdStreamSetTheme(theme: string) {
+	if (presentationTheme == theme) return
+	presentationTheme = theme
+	streamEntries.forEach((entry: UniAiMdStreamEntry) => {
+		// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+		// A theme switch invalidates every generated SVG, including entries that
+		// were already prepared. Rebuild from the source so old-theme assets are
+		// never reused by recycled list items.
+		rebuildRestoredEntry(entry)
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+		refreshEntry(entry, entry.done)
+		// #endif
+	})
+}
+
+function rebuildRestoredEntry(entry: UniAiMdStreamEntry) {
+	// #ifdef APP-HARMONY
+	cancelHarmonyPublication(entry)
+	cancelHarmonyPreparation(entry)
+	entry.workerBlocks = emptyBlocks()
+	// #endif
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	// #ifdef APP-IOS
+	stopIosPresentationPoll(entry.workerId)
+	entry.fallbackOps = []
+	entry.usePagePresentation = false
+	// #endif
+	releaseAndroidPresentation(entry.workerId)
+	entry.workerId = entry.messageId + ':' + (++workerSequence).toString()
+	// #endif
+	entry.adapter.reset()
+	entry.restored = false
+	entry.restoring = false
+	entry.preparationVersion = 0
+	entry.failed = false
+	entry.savingVersion = -1
+	entry.saveInFlightVersion = -1
+	entry.textBlocks = emptyBlocks()
+	if (entry.message != null) {
+		entry.message!.renderSnapshot = undefined
+		uniAiMdStreamRequestRebuild(entry.messageId, entry.message!.body)
+	}
+}
+
+function cloneBlock(block: MarkdownTextRenderBlock): MarkdownTextRenderBlock {
+	const columnWidths = [] as number[]
+	for (let index = 0; index < block.columnWidths.length; index++) columnWidths.push(block.columnWidths[index])
+	const rowTextWidths = [] as number[][]
+	for (let rowIndex = 0; rowIndex < block.rowTextWidths.length; rowIndex++) {
+		const row = [] as number[]
+		for (let columnIndex = 0; columnIndex < block.rowTextWidths[rowIndex].length; columnIndex++) {
+			row.push(block.rowTextWidths[rowIndex][columnIndex])
+		}
+		rowTextWidths.push(row)
+	}
+	return {
+		kind: block.kind,
+		key: block.key,
+		html: block.html,
+		text: block.text,
+		language: block.language,
+		isComplete: block.isComplete,
+		columnWidths: columnWidths,
+		rowTextWidths: rowTextWidths,
+		codeTokens: block.codeTokens,
+		codeLines: block.codeLines,
+		codeHtml: block.codeHtml,
+		codeContentHeight: block.codeContentHeight,
+		codeCompleteLines: block.codeCompleteLines,
+		codeHighlightedText: block.codeHighlightedText,
+		codeHeight: block.codeHeight,
+		table: block.table == null ? undefined : { ...block.table! },
+		mermaidImageSource: block.mermaidImageSource,
+		mermaidRenderTheme: block.mermaidRenderTheme,
+		mermaidRenderFailed: block.mermaidRenderFailed ?? false,
+		math: block.math == null ? undefined : { ...block.math! },
+		level: block.level,
+		indent: block.indent,
+		marker: block.marker,
+		quoteDepth: block.quoteDepth,
+		svgSource: block.svgSource,
+		svgWidth: block.svgWidth,
+		svgHeight: block.svgHeight
+	}
+}
+
+function cloneBlocks(blocks: MarkdownTextRenderBlock[]): MarkdownTextRenderBlock[] {
+	const result = [] as MarkdownTextRenderBlock[]
+	for (let index = 0; index < blocks.length; index++) result.push(cloneBlock(blocks[index]))
+	return result
+}
+
+export function uniAiMdStreamApply(msgId: string, ops: AiWorkerOp[]): boolean {
+	if (ops.length == 0) return false
+	const entry = entryFor(msgId)
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	prepareAndroidEntry(entry, ops)
+	return true
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	const applied = entry.adapter.applyOps(ops)
+	refreshEntry(entry)
+	return applied
+	// #endif
+}
+
+export function uniAiMdStreamGetBlocks(msgId: string): MarkdownTextRenderBlock[] {
+	const entry = streamEntries.get(msgId)
+	if (entry == null) return emptyBlocks()
+	touchEntry(msgId)
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	return entry!.textBlocks
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	return cloneBlocks(entry!.textBlocks)
+	// #endif
+}
+
+// 仅刷新完成态（不序列化 AST），用于流式结束后的 UI 收尾
+export function uniAiMdStreamMarkComplete(msgId: string): void {
+	const entry = streamEntries.get(msgId)
+	if (entry == null) return
+	entry!.done = true
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	prepareAndroidEntry(entry!, [], true)
+	return
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	refreshEntry(entry!, true)
+	// #endif
+}
+
+// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+// 正在等待 Worker 重建结果的消息（去重）
+const rebuildingMsgIds = [] as string[]
+// 本次会话重建失败的消息（避免反复请求）
+const rebuildFailedMsgIds = [] as string[]
+// #endif
+
+/**
+ * 请求 Worker 用 uni-ai-md 从消息原文（body）重建渲染 ops（重启/中断后的恢复路径）。
+ * 页面运行环境无法调用 uni-ai-md 原生插件，统一由 Worker 解析，
+ * 解析结果通过 setAiWorkerRebuildListener 的监听器回调，再调用 uniAiMdStreamApplyRebuild 应用。
+ */
+export function uniAiMdStreamRequestRebuild(msgId: string, text: string): boolean {
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	if (text.length == 0) return false
+	if (rebuildFailedMsgIds.indexOf(msgId) >= 0) return false
+	if (rebuildingMsgIds.indexOf(msgId) >= 0) return false
+	const existing = streamEntries.get(msgId)
+	if (existing?.restoring == true || existing?.restored == true) return false
+	if (existing != null && (existing!.textBlocks.length > 0 || existing!.preparationVersion > 0)) return false
+	rebuildingMsgIds.push(msgId)
+	// 重建会话与展示层当前主题保持一致，重建出的中间态 SVG 用同色画布
+	requestAiWorkerMarkdownRebuild(msgId, text, presentationTheme == 'dark',
+		pluginBackgroundFor(presentationTheme))
+	return true
+	// #endif
+	// #ifndef APP-HARMONY
+	// #ifndef APP-ANDROID
+	// #ifndef APP-IOS
+	return false
+	// #endif
+	// #endif
+	// #endif
+}
+
+/**
+ * 应用 Worker 回传的重建 ops；ops 为空或应用后无 blocks 均视为重建失败，本次会话不再重试。
+ */
+export function uniAiMdStreamApplyRebuild(msgId: string, ops: AiWorkerOp[]): boolean {
+	// #ifdef APP-HARMONY || APP-ANDROID || APP-IOS
+	const index = rebuildingMsgIds.indexOf(msgId)
+	if (index < 0) return false
+	rebuildingMsgIds.splice(index, 1)
+	const markFailed = (): boolean => {
+		if (rebuildFailedMsgIds.indexOf(msgId) < 0) rebuildFailedMsgIds.push(msgId)
+		return false
+	}
+	if (ops.length == 0) return markFailed()
+	const applied = uniAiMdStreamApply(msgId, ops)
+	uniAiMdStreamMarkComplete(msgId)
+	// #ifndef APP-ANDROID || APP-HARMONY || APP-IOS
+	if (streamEntries.get(msgId)!.adapter.getBlocks().length == 0) return markFailed()
+	// #endif
+	return applied
+	// #endif
+	// #ifndef APP-HARMONY
+	// #ifndef APP-ANDROID
+	// #ifndef APP-IOS
+	return false
+	// #endif
+	// #endif
+	// #endif
+}
+
+export function uniAiMdStreamReset(msgId: string): void {
+	uniAiMdStreamRelease(msgId)
+	const entry = entryFor(msgId)
+	entry.adapter.reset()
+	entry.textBlocks = emptyBlocks()
+}
+
+export function uniAiMdStreamRelease(msgId: string): void {
+	forgetMessageRenderTasks(msgId)
+	settledMessages.delete(msgId)
+	const entry = streamEntries.get(msgId)
+	if (entry != null && entry.saveRetryTimer != 0) clearTimeout(entry.saveRetryTimer)
+	// #ifdef APP-HARMONY
+	if (entry != null) {
+		cancelHarmonyPublication(entry)
+		cancelHarmonyPreparation(entry)
+	}
+	// #endif
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	if (entry != null) {
+		// #ifdef APP-IOS
+		stopIosPresentationPoll(entry.workerId)
+		// #endif
+		releaseAndroidPresentation(entry.workerId)
+	}
+	// #endif
+	releaseCodeHighlightSessions(msgId)
+	streamEntries.delete(msgId)
+	messageRevisions.delete(msgId)
+	const index = streamEntryOrder.indexOf(msgId)
+	if (index >= 0) streamEntryOrder.splice(index, 1)
+	// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+	const pendingIndex = rebuildingMsgIds.indexOf(msgId)
+	if (pendingIndex >= 0) rebuildingMsgIds.splice(pendingIndex, 1)
+	const failedIndex = rebuildFailedMsgIds.indexOf(msgId)
+	if (failedIndex >= 0) rebuildFailedMsgIds.splice(failedIndex, 1)
+	// #endif
+}
+
+export function releaseAllUniAiMdStreams(): void {
+	const ids: string[] = []
+	streamEntries.forEach((entry: UniAiMdStreamEntry) => { ids.push(entry.messageId) })
+	for (let i = 0; i < ids.length; i++) uniAiMdStreamRelease(ids[i])
+}

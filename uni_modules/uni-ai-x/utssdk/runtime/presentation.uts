@@ -1,0 +1,151 @@
+// #ifdef APP-HARMONY
+import { realHarmonyAssetPath } from './app-harmony/asset-path.ets'
+// #endif
+type PresentationListener = (message: UTSJSONObject) => void
+type PresentationClient = { listener: PresentationListener }
+let worker: Worker | null = null
+let ready = false
+let failed = false
+let pending: UTSJSONObject[] = []
+const clients = new Map<string, PresentationClient>()
+let workerGeneration = 0
+const closing = new Map<number, number>()
+// #ifdef APP-HARMONY
+type PresentationPaths = { grammarRoot: string, svgDisplayRoot: string, svgRoot: string }
+let presentationPaths: PresentationPaths | null = null
+// #endif
+
+function terminateWorker(target: Worker, generation: number) {
+	const timer = closing.get(generation)
+	if (timer != null) clearTimeout(timer!)
+	closing.delete(generation)
+	target.terminate()
+}
+
+function failPresentation(message: string) {
+	failed = true
+	pending = []
+	console.error('[uni-ai-x][presentation-worker] ' + message)
+	clients.forEach((client: PresentationClient) => {
+		client.listener({ action: 'error' } as UTSJSONObject)
+	})
+}
+
+function ensureWorker() {
+	if (worker != null || failed) return
+	const created = uni.createWorker('uni_modules/uni-ai-x/workers/aiPresentationWorkerTask.uts')
+	worker = created
+	// #ifdef APP-HARMONY
+	presentationPaths = null
+	// #endif
+	const generation = ++workerGeneration
+	created.onMessage((message: any) => {
+		const payload = message as UTSJSONObject
+		const action = payload['action'] as string
+		if (action == 'closed' && closing.has(generation)) {
+			terminateWorker(created, generation)
+			return
+		}
+		if (workerGeneration != generation || worker == null || failed) return
+		if (action == 'ready') {
+			if (payload['protocol'] != 10) { failPresentation('Unsupported presentation layout protocol'); return }
+			ready = true
+			const queued = pending
+			pending = []
+			for (let i = 0; i < queued.length; i++) created.postMessage(queued[i], null)
+			return
+		}
+		if (action == 'error') {
+			failPresentation((payload['message'] as string | null) ?? 'preparation failed')
+			return
+		}
+		const client = clients.get(payload['id'] as string)
+		if (client == null || action != 'blocks') return
+		client.listener(payload)
+	})
+	created.onError((_error: any) => {
+		if (workerGeneration == generation && worker != null) failPresentation('Worker execution failed')
+	})
+}
+
+@UTSJS.keepAlive
+export function prepareAndroidPresentation(id: string, ops: UTSJSONObject[], done: boolean,
+	theme: string, listener: PresentationListener, body: string = '', citationIds: number[] = [], windowWidth: number = 360) {
+	if (!clients.has(id)) clients.set(id, { listener: listener })
+	if (failed) return
+	try {
+		ensureWorker()
+		// Android can share message references: send immutable payloads, never UI objects.
+		const immutableOps = ops.map((op: UTSJSONObject): UTSJSONObject => ({
+			op: op['op'], kind: op['kind'], content: op['content'], index: op['index'], unchanged: op['unchanged']
+		} as UTSJSONObject))
+		const message = { action: 'prepare', id: id, ops: immutableOps, done: done, theme: theme, body: body, citationIds: citationIds.slice(), windowWidth: windowWidth } as UTSJSONObject
+		// Resolve application paths on the page; the Worker reads and parses the files itself.
+		// #ifdef APP-HARMONY
+		if (presentationPaths == null) {
+			const cachePath: string = uni.env.CACHE_PATH
+			const svgDisplayRoot = cachePath.replace(/\/+$/, '') + '/ai-svg-cache'
+			presentationPaths = {
+				grammarRoot: realHarmonyAssetPath('/static/app/uni-highlight-grammar'),
+				svgDisplayRoot: svgDisplayRoot,
+				svgRoot: realHarmonyAssetPath(svgDisplayRoot)
+			}
+		}
+		message['grammarRoot'] = presentationPaths!.grammarRoot
+		message['svgDisplayRoot'] = presentationPaths!.svgDisplayRoot
+		message['svgRoot'] = presentationPaths!.svgRoot
+		// #endif
+		if (ready) worker!.postMessage(message, null)
+		else pending.push(message)
+	} catch (error) { failPresentation('Worker creation failed: ' + (JSON.stringify(error) ?? 'Unknown error')) }
+}
+
+export function releaseAndroidPresentation(id: string) {
+	// #ifdef APP-IOS
+	iosPresentationResults.delete(id)
+	// #endif
+	clients.delete(id)
+	if (clients.size == 0) {
+		const previous = worker
+		const generation = workerGeneration
+		const canClose = ready && !failed
+		worker = null
+		ready = false
+		failed = false
+		pending = []
+		if (previous != null) {
+			if (canClose) {
+				closing.set(generation, setTimeout(() => { terminateWorker(previous!, generation) }, 2000))
+				previous.postMessage({ action: 'close' } as UTSJSONObject, null)
+			} else previous.terminate()
+		}
+		return
+	}
+	pending = pending.filter((message: UTSJSONObject): boolean => (message['id'] as string | null) != id)
+	if (ready && !failed) worker?.postMessage({ action: 'release', id: id } as UTSJSONObject, null)
+}
+
+// #ifdef APP-IOS
+const iosPresentationResults = new Map<string, string[]>()
+
+export function submitIosPresentation(id: string, json: string, done: boolean, theme: string,
+	body: string, citationJson: string, windowWidth: number): void {
+	if (!iosPresentationResults.has(id)) iosPresentationResults.set(id, [])
+	const ops = JSON.parse<UTSJSONObject[]>(json) ?? []
+	const citations = JSON.parse<number[]>(citationJson) ?? []
+	prepareAndroidPresentation(id, ops, done, theme, (result: UTSJSONObject): void => {
+		const data = JSON.stringify(result)
+		let queue = iosPresentationResults.get(id)
+		if (data == null || queue == null) return
+		queue!.push(data!)
+		iosPresentationResults.set(id, queue!)
+	}, body, citations, windowWidth)
+}
+
+export function takeIosPresentation(id: string): string {
+	const queue = iosPresentationResults.get(id)
+	if (queue == null || queue.length == 0) return ''
+	iosPresentationResults.set(id, [])
+	return JSON.stringify(queue!) ?? ''
+}
+// #endif
