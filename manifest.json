@@ -81,20 +81,9 @@
     },
     "app-harmony" : {
         "distribute" : {
-            "bundleName" : "test.json.xml",
+            "bundleName" : "",
             "deviceTypes" : [ "phone" ],
-            "deviceArchs" : [ "arm64-v8a" ],
-            "signingConfigs" : {
-                "default" : {
-                    "certpath" : "/Users/json/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1789649321680.cer",
-                    "keyAlias" : "debugKey",
-                    "keyPassword" : "0000001B68553F0E3E449CDDF19F604B17B74573DEE135F3A2FCF535B68BCF07E2EEFFB58BAE2E399637DD",
-                    "profile" : "/Users/json/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1789649321680.p7b",
-                    "signAlg" : "SHA256withECDSA",
-                    "storeFile" : "/Users/json/Library/Application Support/HBuilder X/extensions/launcher/agc-certs/1789113937849.p12",
-                    "storePassword" : "0000001B68553F0E3E449CDDF19F604B17B74573DEE135F3A2FCF535B68BCF07E2EEFFB58BAE2E399637DD"
-                }
-            }
+            "deviceArchs" : [ "arm64-v8a" ]
         }
     }
 }
