@@ -1,341 +1,242 @@
-// uni-app自动化测试教程: https://uniapp.dcloud.net.cn/worktile/auto/hbuilderx-extension/
-jest.setTimeout(120000);
-const platformInfo = process.env.uniTestPlatformInfo.toLocaleLowerCase()
-const isAndroid = platformInfo.startsWith('android')
-const isIos = platformInfo.startsWith('ios')
-const isHarmony = platformInfo.startsWith('harmony')
-const isApp = isAndroid || isIos || isHarmony
-describe('UNI-AI-X', () => {
-	let page,chatBoxEl,leftNavbarEl;
-	beforeAll(async () => {
-		// 跳转到首页
-		page = await program.reLaunch('/uni_modules/uni-ai-x/pages/index/index');
-		// 等待页面元素加载
-		await page.waitFor('view');
-		chatBoxEl = await page.$('.chat-box');
-        console.log('chatBoxEl',chatBoxEl)
-		expect(chatBoxEl).toBeTruthy();
-	});
+// uni-app 自动化测试 https://uniapp.dcloud.net.cn/worktile/auto/hbuilderx-extension/
+jest.setTimeout(60000)
 
-	async function getNavAddChatEl() {
-		const navBarEl = await chatBoxEl.$('.chat-box-nav-bar');
-		if (!navBarEl) {
-			return null;
-		}
-		return await navBarEl.$('.add-chat');
+const homePath = '/uni_modules/uni-ai-x/pages/index/index'
+const settingsPath = '/uni_modules/uni-ai-x/pages/settings/settings'
+const demoPrompt = '生成完整的 Markdown 测试文档'
+const platform = process.env.uniTestPlatformInfo.toLowerCase()
+const isHarmony = platform.startsWith('harmony')
+const hasNavNewChat = !platform.startsWith('mp-weixin')
+
+describe('UNI-AI-X', () => {
+	let page
+
+	async function waitForPage(path) {
+		await page.waitFor(async () => (await program.currentPage()).path === path.slice(1))
+		page = await program.currentPage()
+		expect(page.path).toBe(path.slice(1))
+	}
+
+	async function element(selector) {
+		await page.waitFor(selector, 5000)
+		const el = await page.$(selector)
+		expect(el).toBeTruthy()
+		return el
+	}
+
+	async function tap(selector) {
+		await (await element(selector)).tap()
+	}
+
+	async function expectText(selector, text) {
+		expect(await (await element(selector)).text()).toBe(text)
+	}
+
+	async function composerCenterY() {
+		const { y, height } = await page.callMethod('getComposerInputState')
+		expect(height).toBeGreaterThan(0)
+		return Math.round(y + height / 2)
+	}
+
+	async function setDraft(input, value) {
+		// 鸿蒙键盘驱动无法用空字符串清空，也不能可靠地传入换行。
+		if (isHarmony) await page.callMethod('setComposerDraft', value)
+		else await input.input(value)
+	}
+
+	async function draftValue(input) {
+		return isHarmony ? (await page.callMethod('getComposerInputState')).draft : input.value()
+	}
+
+	async function waitForClosedMenu() {
+		await page.waitFor(async () => !(await page.$('.uni-ai-menu-mask')))
+		expect(await page.$('.uni-ai-page-showMenu')).toBeFalsy()
 	}
 
 	async function openMenu() {
-		chatBoxEl = await page.$('.chat-box');
-		leftNavbarEl = await chatBoxEl.$('.chat-box-nav-bar');
-		const leftEl = await leftNavbarEl.$('.uni-ai-icon');
-		await leftEl.tap();
-		await page.waitFor(2000);
-		const menuBoxEl = await page.$('.menu-box');
-		expect(menuBoxEl).toBeTruthy();
-		return menuBoxEl;
+		await tap('.chat-nav-action')
+		await element('.uni-ai-menu-mask')
+		expect(await page.$('.uni-ai-page-showMenu')).toBeTruthy()
 	}
 
-	async function switchToHistoryChat(menuBoxEl) {
-		const chatList = await menuBoxEl.$$('.menu-box-chat-item');
-		for (let i = 0; i < chatList.length; i++) {
-			const titleEl = await chatList[i].$('.menu-box-chat-item-title');
-			const title = await titleEl.text();
-			if (title !== '新对话') {
-				await chatList[i].tap();
-				await page.waitFor(2000);
-				return true;
-			}
+	async function expectNewChat() {
+		await expectText('.chat-box-welcome-title', '嗨！我是 UNI-AI')
+		await expectText('.chat-nav-title', '新对话')
+		expect(await page.$('.chat-box-msg-list')).toBeFalsy()
+	}
+
+	async function startChatFromNav() {
+		const nav = await element('.chat-nav')
+		const button = await nav.$('.add-chat')
+		expect(button).toBeTruthy()
+		await button.tap()
+	}
+
+	beforeAll(async () => {
+		page = await program.reLaunch(homePath)
+		await element('.chat-nav-title')
+		if (hasNavNewChat && await page.$('.chat-box-msg-list')) {
+			await startChatFromNav()
 		}
-		return false;
-	}
-	
-	describe('页面基本结构测试', () => {
-		
-		it('应该显示欢迎消息', async () => {
-			let welcomeMsgEl = await chatBoxEl.$('.chat-box-welcome-msg-box');
-			console.log('welcomeMsgEl',welcomeMsgEl)
-			if (!welcomeMsgEl) {
-				const addChatBtn = await getNavAddChatEl();
-				console.log('addChatBtn--:',addChatBtn)
-				if (addChatBtn) {
-					await addChatBtn.tap();
-					await page.waitFor(1000);
-					welcomeMsgEl = await chatBoxEl.$('.chat-box-welcome-msg-box');
-				}
-			}
-			expect(welcomeMsgEl).toBeTruthy();
-			const titleEl = await welcomeMsgEl.$('.chat-box-welcome-title');
-			console.log('titleEl',titleEl)
-			expect(titleEl).toBeTruthy();
-			expect(await titleEl.text()).toEqual('嗨！我是 UNI-AI');
-			const textEl = await welcomeMsgEl.$('.chat-box-welcome-text');
-			expect(textEl).toBeTruthy();
-			expect(await textEl.text()).toEqual('我可以帮你回答问题、写代码、翻译、写诗等。');
-		});
-		
-		it('应该显示聊天输入框', async () => {
-			const inputEl = await chatBoxEl.$('.chat-box-chat-input');
-			expect(inputEl).toBeTruthy();
-			expect(await inputEl.attribute('placeholder')).toEqual('给 uni-ai-x 发送消息');
-		});
-		
-		it('应该显示导航栏', async () => {
-			const navBar = await chatBoxEl.$('.chat-box-nav-bar');
-			expect(navBar).toBeTruthy();
-			// 验证聊天标题
-			const chatTitle = await chatBoxEl.$('.chat-box-chat-title');
-			expect(chatTitle).toBeTruthy();
-		});
-		
-		it('应该显示底部工具栏', async () => {
-			const bottom = await chatBoxEl.$('.chat-box-bottom');
-			expect(bottom).toBeTruthy();
-			// 验证输入框
-			const input = await bottom.$('.chat-box-chat-input');
-			expect(input).toBeTruthy();
-		});
-		
-		it('应该显示提示信息', async () => {
-			const tip = await chatBoxEl.$('.chat-box-tip');
-			expect(tip).toBeTruthy();
-			expect(await tip.text()).toEqual('内容由ai生成，仅供参考');
-		});
-	});
-	
-	async function sendMsg(msg){
-		const inputEl = await chatBoxEl.$('.chat-box-chat-input');
-		// 输入测试消息
-		await inputEl.input(msg);
-		// 发送
-		const bottom = await chatBoxEl.$('.chat-box-bottom');
-		const inputToolBarEl = await bottom.$('.input-tool-bar');
-		const sendEl = await inputToolBarEl.$('.input-tool-bar-send');
-		await page.waitFor(1000)
-		await sendEl.tap()
-		await page.waitFor(5000)
-	}
-	
-	async function welcomeMsg(){
-		chatBoxEl = await page.$('.chat-box');
-		let welcomeMsgEl = await chatBoxEl.$('.chat-box-welcome-msg-box');
-		if (!welcomeMsgEl) {
-			const addChatBtn = await getNavAddChatEl();
-			if (addChatBtn) {
-				await addChatBtn.tap();
-				await page.waitFor(1000);
-				welcomeMsgEl = await chatBoxEl.$('.chat-box-welcome-msg-box');
-			}
-		}
-		expect(welcomeMsgEl).toBeTruthy();
-		const titleEl = await welcomeMsgEl.$('.chat-box-welcome-title');
-		expect(await titleEl.text()).toEqual('嗨！我是 UNI-AI');
-	}
-	
-	describe('聊天功能测试', () => {
-		it('应该能够输入内容', async () => {
-			// 输入测试消息
-            // app端需要自定义基座才能返回测试内容 
-            if(!isApp){
-                await sendMsg('测试消息')
-            }else{
-                const inputEl = await chatBoxEl.$('.chat-box-chat-input');
-                // 输入测试消息
-                await inputEl.tap();
-                // 发送
-                const bottom = await chatBoxEl.$('.chat-box-bottom');
-                const inputToolBarEl = await bottom.$('.input-tool-bar');
-                const sendEl = await inputToolBarEl.$('.input-tool-bar-send');
-                await page.waitFor(1000)
-                await sendEl.tap()
-            }
-            // await page.waitFor(5000)
-            
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 等待内容完全输出
-			await page.waitFor(35000)
-		});
-		
-		it('应该显示消息列表容器', async () => {
-			// 验证滚动视图属性
-			const msgList = await chatBoxEl.$('.chat-box-msg-list');
-			expect(msgList).toBeTruthy();
-			const y = (await msgList.scrollHeight()) - 200
-			await msgList.scrollTo(0, y)
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-		});
-	});
-	
-	describe('三处开启新对话',()=>{
-		it('消息结束末尾开启',async ()=>{
-			const addChatBtnEl = await chatBoxEl.$('.add-chat-box');
-			const addChatEl = await addChatBtnEl.$('.add-chat');
-			await addChatEl.tap()
-			await page.waitFor(2000)
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 验证新会话
-			await welcomeMsg()
+	})
+
+	describe('首页', () => {
+		it('显示新对话标题、欢迎语和 Markdown 示例入口', async () => {
+			await expectNewChat()
+			await expectText('.chat-box-welcome-text', '问答、编程、翻译与创作。')
+			await expectText('.chat-box-welcome-demo-btn-text', '体验完整Markdown示例')
+			expect(await program.screenshot({ fullPage: true })).toSaveImageSnapshot()
 		})
-		
-		it('应该支持多行输入', async () => {
-			// 输入多行文本
-			const multiLineText = '第一行\n第二行\n第三行';
-			await sendMsg(multiLineText)
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 等待内容完全输出
-			await page.waitFor(35000)
-		});
-        
-        // 临时注释
-        // app端需要自定义基座才能返回测试内容 
-        if(!isApp){
-            it('右上角+开启',async ()=>{
-	            const addChatEl = await getNavAddChatEl();
-	            // 点击+
-	            await addChatEl.tap()
-            	await page.waitFor(2000)
-            	// 截图结果
-            	const image = await program.screenshot();
-            	expect(image).toSaveImageSnapshot();
-            	// 验证新会话
-            	await welcomeMsg()
-            })
-            it('应该支持输入', async () => {
-            	// 输入多行文本
-            	const text = 'uni-app x 是什么？';
-            	await sendMsg(text)
-            	// 截图结果
-            	const image = await program.screenshot();
-            	expect(image).toSaveImageSnapshot();
-            	// 等待内容完全输出
-            	await page.waitFor(35000)
-            });
-        }
-        
-		it('左侧抽屉开启',async ()=>{
-			let menuBoxEl = await openMenu();
-			// 验证开启新对话
-			let addChatEl = await menuBoxEl.$('.add-chat');
-			if (!addChatEl) {
-				const switched = await switchToHistoryChat(menuBoxEl);
-				expect(switched).toBeTruthy();
-				menuBoxEl = await openMenu();
-				addChatEl = await menuBoxEl.$('.add-chat');
+
+		it('显示输入框、工具栏和生成内容提示', async () => {
+			const input = await element('#chat-input-textarea')
+			expect(['发消息', '发消息或按住说话']).toContain(await input.attribute('placeholder'))
+			await element('.chat-input-toolbar')
+			await element('.composer-actions')
+			await expectText('.composer-footer-text', '内容由 AI 生成，请仔细甄别')
+		})
+
+		it('输入文字后可发送，清空后隐藏发送按钮', async () => {
+			const input = await element('#chat-input-textarea')
+			try {
+				if (isHarmony) {
+					const { windowWidth } = await program.callUniMethod('getWindowInfo')
+					const x = Math.round(windowWidth / 2)
+					await program.device.tap(x, await composerCenterY())
+					await page.waitFor(650)
+					await program.device.keyboard.input('测试消息', { x, y: await composerCenterY() })
+				} else {
+					await input.input('测试消息')
+				}
+				await element('.input-tool-bar-send-active')
+				expect(await draftValue(input)).toBe('测试消息')
+			} finally {
+				await setDraft(input, '')
+				if (isHarmony) await program.callUniMethod('hideKeyboard')
 			}
-			expect(addChatEl).toBeTruthy();
-			const addChatTextEl = await addChatEl.$('.add-chat-box-text');
-			expect(await addChatTextEl.text()).toEqual('开启新对话');
-			// 点击菜单按钮
-			await addChatEl.tap();
-			await page.waitFor(2000);
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 验证新会话
-			await welcomeMsg()
+			await page.waitFor(async () => !(await page.$('.input-tool-bar-send')), 5000)
+			expect(await draftValue(input)).toBe('')
+		})
+
+		it('全屏输入和收起时保留多行草稿', async () => {
+			const input = await element('#chat-input-textarea')
+			const draft = '第一行\n第二行\n第三行'
+			await setDraft(input, draft)
+			try {
+				await tap('.chat-input-fullscreen-btn')
+				await element('.chat-input-textarea-expanded')
+				expect(await draftValue(input)).toBe(draft)
+				await tap('.chat-input-fullscreen-btn')
+				await page.waitFor(async () => !(await page.$('.chat-input-textarea-expanded')))
+				expect(await draftValue(input)).toBe(draft)
+			} finally {
+				await setDraft(input, '')
+			}
 		})
 	})
-	
-	describe('菜单功能测试', () => {
-		it('应该能够打开菜单', async () => {
-			leftNavbarEl = await chatBoxEl.$('.chat-box-nav-bar');
-			leftEl = await leftNavbarEl.$('.uni-ai-icon');
-			// 点击菜单按钮
-			await leftEl.tap();
-			// 等待菜单显示
-			await page.waitFor(2000);
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-		});
-		
-		it('应该显示历史对话列表', async () => {
-			// 验证菜单标题
-			const menuBoxEl = await page.$('.menu-box');
-			const menuTitleEl = await menuBoxEl.$('.menu-box-title');
-			expect(await menuTitleEl.text()).toEqual('UNI-AI 助手');
-			// 验证历史对话导航
-			const navEl = await menuBoxEl.$('.menu-box-nav');
-			expect(await navEl.text()).toEqual('历史对话');
-			// 历史消息聊天列表
-			const chatList = await menuBoxEl.$$('.menu-box-chat-item');
-			expect(chatList).toBeTruthy();
-			const expectedMinChatCount = isApp ? 3 : 4;
-			expect(chatList.length).toBeGreaterThanOrEqual(expectedMinChatCount);
-			for (let i = 0; i < chatList.length; i++) {
-				const titleEl = await chatList[i].$('.menu-box-chat-item-title');
-				expect(titleEl).toBeTruthy();
-				expect((await titleEl.text()).length).toBeGreaterThan(0);
+
+	describe('对话', () => {
+		// 使用本地示例生成一轮完整对话，后续从历史列表重新打开这一轮。
+		beforeAll(async () => {
+			await tap('.chat-box-welcome-demo-btn')
+			await element('.chat-box-msg-list')
+			await page.waitFor(async () => !(await page.$('.input-tool-bar-stop')), 30000)
+		})
+
+		it('展示 Markdown 回复和回答工具栏', async () => {
+			expect(await page.$('.chat-box-welcome-msg-box')).toBeFalsy()
+			await page.waitFor(async () => !!(
+				await page.$('.uni-ai-md-rich-text') || await page.$('.uni-ai-md-html-block')
+			), 5000)
+			await element('.uni-ai-tool-bar-retry')
+			expect(await page.$('.msg-root-error-msg')).toBeFalsy()
+			expect(await page.$('.input-tool-bar-stop')).toBeFalsy()
+			expect(await program.screenshot()).toSaveImageSnapshot()
+		})
+
+		if (hasNavNewChat) {
+			it('通过导航栏开启新对话', async () => {
+				await startChatFromNav()
+				await expectNewChat()
+			})
+		}
+
+		it('从历史对话打开示例并通过抽屉开启新对话', async () => {
+			await openMenu()
+			const rows = await page.$$('.menu-box-chat-item')
+			const titles = []
+			for (const row of rows) {
+				const title = await row.$('.menu-box-chat-item-title')
+				titles.push(await title.text())
 			}
-		});
-		
-		it('应该显示用户信息', async () => {
-			const menuBoxEl = await page.$('.menu-box');
-			const bottomEl = await menuBoxEl.$('.menu-box-bottom');
-			// 验证用户头像
-			const avatar = await bottomEl.$('.menu-box-avatar');
-			expect(avatar).toBeTruthy();
-			// 验证用户名称或登录提示
-			const userName = await bottomEl.$('.menu-box-to-login');
-			expect(userName).toBeTruthy();
-			expect(await userName.text()).toEqual('未登录');
-		});
-		
-		it('应该支持模型切换', async () => {
-			const menuBoxEl = await page.$('.menu-box');
-			const bottomEl = await menuBoxEl.$('.menu-box-bottom');
-			// 点击设置按钮
-			const settingIcon = await bottomEl.$('.menu-box-setting-icon');
-			await settingIcon.tap();
-			// 等待设置面板显示
-			await page.waitFor(1000);
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 验证设置面板存在
-			const settingContainer = await menuBoxEl.$('.uni-im-setting-popup-content');
-			expect(settingContainer).toBeTruthy();
-			const value = await menuBoxEl.$('.uni-im-setting-value-box');
-			await value.tap();
-			// 等待设置面板显示
-			await page.waitFor(1000);
-			
-			// 截图结果
-			const image1 = await program.screenshot();
-			expect(image1).toSaveImageSnapshot();
-			
-			// 关闭设置弹框
-			await settingIcon.tap();
-		});
-		
-		it('应该能够关闭菜单', async () => {
-			// 点击菜单按钮关闭菜单
-			leftNavbarEl = await chatBoxEl.$('.chat-box-nav-bar');
-			leftEl = await leftNavbarEl.$('.uni-ai-icon');
-			await leftEl.tap();
-			// 等待菜单隐藏
-			await page.waitFor(5000);
-			// 截图结果
-			const image = await program.screenshot();
-			expect(image).toSaveImageSnapshot();
-			// 验证菜单已隐藏（menu-box 在页面层级，不在 nav 下，通过截图已验证关闭）
-			const menuBox = await page.$('.menu-box');
-			expect(menuBox).toBeTruthy();
-		});
-        
-        it('screenshot', async () => {
-          const image = await program.screenshot({ fullPage: true });
-          expect(image).toSaveImageSnapshot();
-        });
-		
-	});
-	
-});
+			expect(titles).toContain(demoPrompt)
+			await rows[titles.indexOf(demoPrompt)].tap()
+			await waitForClosedMenu()
+			await expectText('.chat-nav-title', demoPrompt)
+			await element('.chat-box-msg-list')
+			await openMenu()
+			await expectText('.add-chat-box-text', '开启新对话')
+			await tap('.add-chat-box')
+			await waitForClosedMenu()
+			await expectNewChat()
+		})
+	})
+
+	describe('侧边栏与设置', () => {
+		it('打开历史对话并点击遮罩关闭侧边栏', async () => {
+			await openMenu()
+			await expectText('.menu-box-title', 'UNI-AI 助手')
+			await expectText('.menu-box-nav', '历史对话')
+			await expectText('.menu-box-chat-item-title-active', '新对话')
+			await element('.menu-box-btn-group')
+			expect(await program.screenshot()).toSaveImageSnapshot()
+			await tap('.uni-ai-menu-mask')
+			await waitForClosedMenu()
+		})
+
+		it('进入设置页切换模型并恢复原选择', async () => {
+			await openMenu()
+			await tap('.menu-box-btn-group')
+			await waitForPage(settingsPath)
+			await expectText('.uni-im-setting-title', '设置')
+			const items = await page.$$('.uni-im-setting-item')
+			let modelItem
+			for (const item of items) {
+				const label = await item.$('.uni-im-setting-label')
+				if (await label.text() === '大语言模型') {
+					modelItem = item
+					break
+				}
+			}
+			expect(modelItem).toBeTruthy()
+			const value = await modelItem.$('.uni-im-setting-value')
+			const original = await value.text()
+			await modelItem.tap()
+			await expectText('.model-picker-title', '选择 AI 模型')
+			const models = await page.$$('.model-picker-card')
+			const names = []
+			for (const model of models) {
+				names.push(await (await model.$('.model-picker-name')).text())
+			}
+			expect(names).toContain(original)
+			const next = names.findIndex(name => name !== original)
+			expect(next).toBeGreaterThanOrEqual(0)
+			expect(await program.screenshot()).toSaveImageSnapshot()
+			try {
+				await models[next].tap()
+				await page.waitFor(async () => !(await page.$('.model-picker-title')))
+				expect(await value.text()).toBe(names[next])
+			} finally {
+				await modelItem.tap()
+				await element('.model-picker-title')
+				const options = await page.$$('.model-picker-card')
+				await options[names.indexOf(original)].tap()
+				await page.waitFor(async () => !(await page.$('.model-picker-title')))
+				expect(await value.text()).toBe(original)
+			}
+			await tap('.uni-im-setting-back-slot')
+			await waitForPage(homePath)
+			await waitForClosedMenu()
+		})
+	})
+})

@@ -82,6 +82,18 @@
 	// #endif
 	
 	const showMenu = ref<boolean>(false)
+	// #ifdef APP-HARMONY
+	// 鸿蒙首页测试需要读取原生输入框位置和会话草稿。
+	function getComposerInputState() {
+		const rect = uni.getElementById('chat-input-textarea')?.getBoundingClientRect()
+		return { y: rect?.y ?? 0, height: rect?.height ?? 0, draft: uniAi.currentChat?.inputContent ?? '' }
+	}
+	function setComposerDraft(value: string) {
+		const chat = uniAi.currentChat
+		if (chat != null) chat.inputContent = value
+	}
+	defineExpose({ getComposerInputState, setComposerDraft })
+	// #endif
 	// 仅供聊天组件判断遮罩状态
 	// const showFps: boolean = false
 	const uniAiXSettingRef = ref<ComponentPublicInstance | null>(null)
